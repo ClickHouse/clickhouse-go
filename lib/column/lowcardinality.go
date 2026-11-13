@@ -113,22 +113,25 @@ func (col *LowCardinality) Append(v any) (nulls []uint8, err error) {
 	// Typed fast paths: no per-row reflection or boxing.
 	switch arr := v.(type) {
 	case []string:
-		col.prepareAppend(len(arr))
+		col.initIndex()
+		col.append.keys = slices.Grow(col.append.keys, len(arr))
 		for _, s := range arr {
-			if err := appendKey(col, s); err != nil {
+			col.rows++
+			if err := appendKey(col, s, s); err != nil {
 				return nil, err
 			}
 		}
 		return nil, nil
 	case []*string:
-		col.prepareAppend(len(arr))
+		col.initIndex()
+		col.append.keys = slices.Grow(col.append.keys, len(arr))
 		for _, p := range arr {
+			col.rows++
 			if p == nil {
 				col.append.keys = append(col.append.keys, 0)
-				col.rows++
 				continue
 			}
-			if err := appendKey(col, *p); err != nil {
+			if err := appendKey(col, *p, *p); err != nil {
 				return nil, err
 			}
 		}
@@ -150,45 +153,38 @@ func (col *LowCardinality) Append(v any) (nulls []uint8, err error) {
 	return
 }
 
-// prepareAppend does the same setup as AppendRow and reserves room for n keys.
-func (col *LowCardinality) prepareAppend(n int) {
+func (col *LowCardinality) initIndex() {
 	if col.append.index == nil {
 		col.append.index = make(map[any]int)
 	}
-	if col.index.Rows() == 0 {
-		if col.index.AppendRow(nil); col.nullable {
-			col.index.AppendRow(nil)
-		}
+	if col.index.Rows() != 0 {
+		return
 	}
-	col.append.keys = slices.Grow(col.append.keys, n)
+
+	col.index.AppendRow(nil)
+	if col.nullable {
+		col.index.AppendRow(nil)
+	}
 }
 
 // appendKey appends v to a LowCardinality column without reflection.
 // Allocations only happen when the dictionary actually grows.
-func appendKey[T comparable](col *LowCardinality, v T) error {
-	idx, found := col.append.index[v]
+func appendKey[K comparable, V any](col *LowCardinality, key K, v V) error {
+	idx, found := col.append.index[key]
 	if !found {
 		if err := col.index.AppendRow(v); err != nil {
 			return err
 		}
 		idx = col.index.Rows() - 1
-		col.append.index[v] = idx
+		col.append.index[key] = idx
 	}
 	col.append.keys = append(col.append.keys, idx)
-	col.rows++
 	return nil
 }
 
 func (col *LowCardinality) AppendRow(v any) error {
 	col.rows++
-	if col.append.index == nil {
-		col.append.index = make(map[any]int)
-	}
-	if col.index.Rows() == 0 { // init
-		if col.index.AppendRow(nil); col.nullable {
-			col.index.AppendRow(nil)
-		}
-	}
+	col.initIndex()
 	// second check is unfortunate - but we could be passed a *type(nil) e.g. via LowCardinality(Nullable(String))
 	if v == nil || (reflect.ValueOf(v).Kind() == reflect.Ptr && reflect.ValueOf(v).IsNil()) {
 		col.append.keys = append(col.append.keys, 0)
@@ -207,16 +203,7 @@ func (col *LowCardinality) AppendRow(v any) error {
 	case float64:
 		key = struct{ bits uint64 }{math.Float64bits(x)}
 	}
-	idx, found := col.append.index[key]
-	if !found {
-		if err := col.index.AppendRow(v); err != nil {
-			return err
-		}
-		idx = col.index.Rows() - 1
-		col.append.index[key] = idx
-	}
-	col.append.keys = append(col.append.keys, idx)
-	return nil
+	return appendKey(col, key, v)
 }
 
 func (col *LowCardinality) Decode(reader *proto.Reader, rows int) error {
