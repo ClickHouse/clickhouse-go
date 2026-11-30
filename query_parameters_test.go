@@ -253,3 +253,62 @@ func TestFormatEpochBeforeUnixEpoch(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentifierParams(t *testing.T) {
+	cases := []struct {
+		name  string
+		query string
+		want  []string
+	}{
+		{"single identifier", "SELECT 1 AS {name:Identifier}", []string{"name"}},
+		{"spaces inside braces", "SELECT 1 AS { name : Identifier }", []string{"name"}},
+		{"reused identifier", "SELECT {n:Identifier}, {n:Identifier}", []string{"n"}},
+		{"identifier next to string param", "SELECT {n:Identifier}, {v:String}", []string{"n"}},
+		{"same name with two types is not an identifier", "SELECT {n:Identifier}, {n:String}", nil},
+		{"non identifier only", "SELECT {n:String}", nil},
+		{"type that only contains the word", "SELECT {n:Array(Identifier)}", nil},
+		{"inside a string literal", "SELECT '{n:Identifier}', {v:String}", nil},
+		{"inside a comment", "SELECT {v:String} -- {n:Identifier}", nil},
+		{"inside a block comment", "SELECT {v:String} /* {n:Identifier} */", nil},
+		{"inside a heredoc", "SELECT $${n:Identifier}$$, {v:String}", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := identifierParams(c.query)
+			want := map[string]struct{}{}
+			for _, n := range c.want {
+				want[n] = struct{}{}
+			}
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+// A Named string for an {name:Identifier} placeholder is sent as it is: the
+// server does not unescape an Identifier value, so doubling the backslash
+// would name a different identifier.
+func TestBindQueryOrAppendParametersIdentifierIsNotEscaped(t *testing.T) {
+	name := `e\f` + "\t" + `g`
+	cases := []struct {
+		name  string
+		query string
+		args  []any
+		want  Parameters
+	}{
+		{"identifier string", "SELECT {n:Identifier}", []any{Named("n", name)}, Parameters{"n": name}},
+		{"identifier string pointer", "SELECT {n:Identifier}", []any{Named("n", &name)}, Parameters{"n": name}},
+		{"string param is still escaped", "SELECT {n:String}", []any{Named("n", name)}, Parameters{"n": `e\\f\tg`}},
+		{"mixed query escapes only the string param", "SELECT {n:Identifier}, {v:String}",
+			[]any{Named("n", name), Named("v", name)}, Parameters{"n": name, "v": `e\\f\tg`}},
+		{"name used with two types keeps the escape", "SELECT {n:Identifier}, {n:String}",
+			[]any{Named("n", name)}, Parameters{"n": `e\\f\tg`}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			options := &QueryOptions{}
+			_, err := bindQueryOrAppendParameters(true, options, c.query, time.UTC, c.args...)
+			require.NoError(t, err)
+			assert.Equal(t, c.want, options.parameters)
+		})
+	}
+}
