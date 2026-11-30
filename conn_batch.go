@@ -164,6 +164,11 @@ func (b *batch) autoFlush() error {
 		b.release(b.err)
 		return b.err
 	}
+	if err := b.ctx.Err(); err != nil {
+		b.err = err
+		b.release(err)
+		return err
+	}
 	return nil
 }
 
