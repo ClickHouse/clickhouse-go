@@ -13,6 +13,12 @@ import (
 )
 
 func TestIssue2007LowCardinalityFloats(t *testing.T) {
+	// LowCardinality(Float32/Float64) needs allow_suspicious_low_cardinality_types.
+	// ClickHouse Cloud does not let a client change this setting: the server
+	// returns SETTING_CONSTRAINT_VIOLATION (code 452).
+	if clickhouse_tests.CloudClickHouse {
+		t.Skip("ClickHouse Cloud does not allow changes to allow_suspicious_low_cardinality_types")
+	}
 	for _, protocol := range []clickhouse.Protocol{clickhouse.Native, clickhouse.HTTP} {
 		t.Run(protocol.String(), func(t *testing.T) {
 			conn, err := clickhouse_tests.GetConnection("issues", t, protocol, clickhouse.Settings{
