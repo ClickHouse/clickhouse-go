@@ -227,6 +227,31 @@ func ignoreExternalTables() QueryOption {
 	}
 }
 
+// contextWithoutQueryOptions returns a child of parent that keeps the parent's
+// cancellation and deadline but drops the per-query fields that change the
+// HTTP server-info handshake: settings, parameters, the query id, external
+// tables and the user location. quota_key is a query parameter, not a header,
+// and initial_user is sent only on the native protocol, so those are dropped
+// too. The JWT stays. dial uses the first query's context, and HTTPS copies
+// QueryOptions.jwt into Authorization; without a connection GetJWT, dropping
+// it makes the handshake fail. The settings map stays empty.
+func contextWithoutQueryOptions(parent context.Context) context.Context {
+	opt := QueryOptions{
+		settings: make(Settings),
+	}
+	if ctxOpt, ok := parent.Value(_contextOptionKey).(QueryOptions); ok {
+		opt = ctxOpt.clone()
+		opt.settings = make(Settings)
+		opt.parameters = nil
+		opt.queryID = ""
+		opt.external = nil
+		opt.userLocation = nil
+		opt.quotaKey = ""
+		opt.initialUser = ""
+	}
+	return context.WithValue(parent, _contextOptionKey, opt)
+}
+
 // Context returns a derived context with the given ClickHouse QueryOptions.
 // Existing QueryOptions will be overwritten per option if present.
 // The QueryOptions Settings map will be initialized if nil.
@@ -249,28 +274,14 @@ func Context(parent context.Context, options ...QueryOption) context.Context {
 
 // queryOptions returns a mutable copy of the QueryOptions struct within the given context.
 // If ClickHouse context was not provided, an empty struct with a valid Settings map is returned.
-// If the context has a deadline greater than 1s then max_execution_time setting is appended.
 func queryOptions(ctx context.Context) QueryOptions {
-	var opt QueryOptions
-
-	if ctxOpt, ok := ctx.Value(_contextOptionKey).(QueryOptions); ok {
-		opt = ctxOpt.clone()
-	} else {
-		opt = QueryOptions{
-			settings: make(Settings),
-		}
+	if opt, ok := ctx.Value(_contextOptionKey).(QueryOptions); ok {
+		return opt.clone()
 	}
 
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return opt
+	return QueryOptions{
+		settings: make(Settings),
 	}
-
-	if sec := time.Until(deadline).Seconds(); sec > 1 {
-		opt.settings["max_execution_time"] = int(sec + 5)
-	}
-
-	return opt
 }
 
 // queryOptionsAsync returns the AsyncOptions struct within the given context's QueryOptions.
