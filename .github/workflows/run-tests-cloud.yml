@@ -72,16 +72,43 @@ jobs:
         run: |
           gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/tests%3Arun-cloud -X DELETE || true
 
-  notify-failure:
-    # Report failures of runs on `main` to Slack. A run on a pull request is not reported:
-    # its author sees the result on the pull request.
+  notify-slack:
+    # Report the result of runs on `main` to Slack.
+    # A failure posts a message. The first pass after a failure posts a recovery message.
+    # A run on a pull request does not post: its author sees the result on the pull request.
     needs: test
-    if: failure() && github.event_name != 'pull_request_target'
+    if: always() && github.event_name != 'pull_request_target'
     runs-on: ubuntu-latest
-    # The job uses only the Slack webhook secret. It does not need the GITHUB_TOKEN.
-    permissions: {}
+    permissions:
+      # Read the conclusion of the previous run of this workflow.
+      actions: read
     steps:
-      - name: Post to #integrations-escalation
+      - name: Compare with the previous run
+        id: state
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          BRANCH: ${{ github.ref_name }}
+          RESULT: ${{ needs.test.result }}
+        run: |
+          set -euo pipefail
+          workflow_id=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
+          # The last completed run on this branch that passed or failed. Runs on pull requests
+          # and cancelled runs are ignored.
+          previous=$(gh api "repos/$REPO/actions/workflows/$workflow_id/runs?branch=$BRANCH&status=completed&per_page=50" \
+            --jq "[.workflow_runs[] | select(.id != $RUN_ID) | select(.event | startswith(\"pull_request\") | not) | select(.conclusion == \"success\" or .conclusion == \"failure\")][0].conclusion // \"none\"")
+          echo "Result: $RESULT. Previous run: $previous."
+          if [ "$RESULT" = "failure" ]; then
+            echo "notify=failure" >> "$GITHUB_OUTPUT"
+          elif [ "$RESULT" = "success" ] && [ "$previous" = "failure" ]; then
+            echo "notify=recovery" >> "$GITHUB_OUTPUT"
+          else
+            echo "notify=none" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Post failure to #integrations-escalation
+        if: steps.state.outputs.notify == 'failure'
         uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           webhook: ${{ secrets.SLACK_WEBHOOK_INTEGRATIONS_ESCALATION }}
@@ -89,3 +116,13 @@ jobs:
           errors: true
           payload: |
             text: ":red_circle: clickhouse-go *${{ github.workflow }}* failed on `${{ github.ref_name }}` (${{ github.event_name }}, commit `${{ github.sha }}`): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Post recovery to #integrations-escalation
+        if: steps.state.outputs.notify == 'recovery'
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
+        with:
+          webhook: ${{ secrets.SLACK_WEBHOOK_INTEGRATIONS_ESCALATION }}
+          webhook-type: incoming-webhook
+          errors: true
+          payload: |
+            text: ":large_green_circle: clickhouse-go *${{ github.workflow }}* recovered on `${{ github.ref_name }}` (${{ github.event_name }}, commit `${{ github.sha }}`): ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
