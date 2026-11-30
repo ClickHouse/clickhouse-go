@@ -51,25 +51,62 @@ jobs:
     if: always() && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      # Read the conclusion of the previous run of this workflow.
+      # Read the results of the test jobs of earlier runs and attempts.
       actions: read
     steps:
-      - name: Compare with the previous run
+      - name: Compare with the previous result of the tests
         id: state
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
           BRANCH: ${{ github.ref_name }}
           RESULT: ${{ needs.test.result }}
         run: |
           set -euo pipefail
-          workflow_id=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
-          # The last completed run on this branch that passed or failed. Runs on pull requests
-          # and cancelled runs are ignored.
-          previous=$(gh api "repos/$REPO/actions/workflows/$workflow_id/runs?branch=$BRANCH&status=completed&per_page=50" \
-            --jq "[.workflow_runs[] | select(.id != $RUN_ID) | select(.event | startswith(\"pull_request\") | not) | select(.conclusion == \"success\" or .conclusion == \"failure\")][0].conclusion // \"none\"")
-          echo "Result: $RESULT. Previous run: $previous."
+
+          # Print the result of the `test` jobs at a jobs endpoint: "failure" if one or more
+          # jobs failed, "success" if all jobs passed, "unknown" in all other cases (for
+          # example, cancelled or skipped jobs). The conclusion of the run is not used: it
+          # includes this job, which can fail because of a GitHub API or Slack error.
+          test_result() {
+            gh api "$1?per_page=100" --jq '
+              [.jobs[] | select(.name == "test" or (.name | startswith("test ("))) | .conclusion]
+              | if length == 0 then "unknown"
+                elif any(. == "failure") then "failure"
+                elif all(. == "success") then "success"
+                else "unknown" end'
+          }
+
+          previous=none
+          # A re-run keeps the run ID. Look at the earlier attempts of this run first.
+          for ((attempt = RUN_ATTEMPT - 1; attempt >= 1; attempt--)); do
+            result=$(test_result "repos/$REPO/actions/runs/$RUN_ID/attempts/$attempt/jobs")
+            if [ "$result" != "unknown" ]; then
+              previous=$result
+              echo "Previous result: $result (attempt $attempt of this run)."
+              break
+            fi
+          done
+
+          # Then look at the earlier completed runs on this branch. Runs on pull requests are
+          # ignored. The API gives the runs from the newest to the oldest.
+          if [ "$previous" = "none" ]; then
+            workflow_id=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq .workflow_id)
+            run_ids=$(gh api "repos/$REPO/actions/workflows/$workflow_id/runs?branch=$BRANCH&status=completed&per_page=20" \
+              --jq ".workflow_runs[] | select(.id != $RUN_ID) | select(.event | startswith(\"pull_request\") | not) | .id")
+            for id in $run_ids; do
+              result=$(test_result "repos/$REPO/actions/runs/$id/jobs")
+              if [ "$result" != "unknown" ]; then
+                previous=$result
+                echo "Previous result: $result (run $id)."
+                break
+              fi
+            done
+          fi
+
+          echo "Result: $RESULT. Previous result: $previous."
           if [ "$RESULT" = "failure" ]; then
             echo "notify=failure" >> "$GITHUB_OUTPUT"
           elif [ "$RESULT" = "success" ] && [ "$previous" = "failure" ]; then
