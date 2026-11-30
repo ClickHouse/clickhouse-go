@@ -114,6 +114,24 @@ func TestBatchFlushIntervalRowsDisabled(t *testing.T) {
 	require.NoError(t, batch.Send())
 }
 
+func TestBatchFlushIntervalRowsCanceledContext(t *testing.T) {
+	conn, err := clickhouse_tests.GetConnectionTCPWithOptions(testSet, nil, nil, nil, func(options *clickhouse.Options) {
+		options.MaxOpenConns = 1
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	batch, err := conn.PrepareBatch(ctx, "INSERT INTO function null('id UInt64')", driver.WithFlushIntervalRows(2))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, batch.Close()) })
+	require.NoError(t, batch.Append(uint64(1)))
+	cancel()
+	require.ErrorIs(t, batch.Append(uint64(2)), context.Canceled)
+	require.ErrorIs(t, batch.Append(uint64(2)), context.Canceled)
+	require.NoError(t, conn.Ping(context.Background()))
+}
+
 func TestBatchFlushIntervalRowsRejectsCloseOnFlush(t *testing.T) {
 	conn, err := clickhouse_tests.GetConnectionTCPWithOptions(testSet, nil, nil, nil, func(options *clickhouse.Options) {
 		options.MaxOpenConns = 1

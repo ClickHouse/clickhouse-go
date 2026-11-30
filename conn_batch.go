@@ -133,7 +133,36 @@ func (b *batch) Append(v ...any) error {
 		return err
 	}
 	if b.flushIntervalRows > 0 && b.block.Rows() >= b.flushIntervalRows {
-		return b.Flush()
+		return b.autoFlush()
+	}
+	return nil
+}
+
+func (b *batch) autoFlush() error {
+	if b.released {
+		if err := b.resetConnection(); err != nil {
+			b.err = err
+			return err
+		}
+	}
+
+	conn := b.conn
+	stopCW := contextWatchdog(b.ctx, func() {
+		if conn != nil {
+			if err := conn.conn.Close(); err != nil {
+				conn.logger.Debug("batch: close connection on context cancel", slog.Any("error", err))
+			}
+		}
+	})
+	defer stopCW()
+	if err := b.Flush(); err != nil {
+		if ctxErr := b.ctx.Err(); ctxErr != nil {
+			b.err = ctxErr
+		} else {
+			b.err = err
+		}
+		b.release(b.err)
+		return b.err
 	}
 	return nil
 }
