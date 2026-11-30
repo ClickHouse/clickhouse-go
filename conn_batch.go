@@ -61,15 +61,16 @@ func (c *connect) prepareBatch(ctx context.Context, release nativeTransportRelea
 	}
 
 	b := &batch{
-		ctx:          ctx,
-		query:        query,
-		conn:         c,
-		block:        block,
-		released:     false,
-		connRelease:  connRelease,
-		connAcquire:  connAcquire,
-		onProcess:    onProcess,
-		closeOnFlush: opts.CloseOnFlush,
+		ctx:               ctx,
+		query:             query,
+		conn:              c,
+		block:             block,
+		released:          false,
+		connRelease:       connRelease,
+		connAcquire:       connAcquire,
+		onProcess:         onProcess,
+		closeOnFlush:      opts.CloseOnFlush,
+		flushIntervalRows: opts.FlushIntervalRows,
 	}
 
 	if opts.ReleaseConnection {
@@ -80,17 +81,18 @@ func (c *connect) prepareBatch(ctx context.Context, release nativeTransportRelea
 }
 
 type batch struct {
-	err          error
-	ctx          context.Context
-	query        string
-	conn         *connect
-	sent         bool // sent signalize that batch is send to ClickHouse.
-	released     bool // released signalize that conn was returned to pool and can't be used.
-	closeOnFlush bool // closeOnFlush signalize that batch should close query and release conn when use Flush
-	block        *proto.Block
-	connRelease  func(*connect, error)
-	connAcquire  func(context.Context) (*connect, error)
-	onProcess    *onProcess
+	err               error
+	ctx               context.Context
+	query             string
+	conn              *connect
+	sent              bool // sent signalize that batch is send to ClickHouse.
+	released          bool // released signalize that conn was returned to pool and can't be used.
+	closeOnFlush      bool // closeOnFlush signalize that batch should close query and release conn when use Flush
+	flushIntervalRows int
+	block             *proto.Block
+	connRelease       func(*connect, error)
+	connAcquire       func(context.Context) (*connect, error)
+	onProcess         *onProcess
 }
 
 func (b *batch) release(err error) {
@@ -129,6 +131,9 @@ func (b *batch) Append(v ...any) error {
 		b.err = fmt.Errorf("%w: %w", ErrBatchInvalid, err)
 		b.release(err)
 		return err
+	}
+	if b.flushIntervalRows > 0 && b.block.Rows() >= b.flushIntervalRows {
+		return b.Flush()
 	}
 	return nil
 }

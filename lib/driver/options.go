@@ -3,6 +3,7 @@ package driver
 type PrepareBatchOptions struct {
 	ReleaseConnection bool
 	CloseOnFlush      bool
+	FlushIntervalRows int
 }
 
 type PrepareBatchOption func(options *PrepareBatchOptions)
@@ -23,5 +24,15 @@ func WithReleaseConnection() PrepareBatchOption {
 func WithCloseOnFlush() PrepareBatchOption {
 	return func(options *PrepareBatchOptions) {
 		options.CloseOnFlush = true
+	}
+}
+
+// WithFlushIntervalRows automatically flushes a native batch after n appended rows.
+// The INSERT remains open until Send. A zero value disables automatic flushing.
+// HTTP batches ignore this option because Flush is a no-op for HTTP.
+// This option cannot be combined with WithCloseOnFlush for native batches.
+func WithFlushIntervalRows(n int) PrepareBatchOption {
+	return func(options *PrepareBatchOptions) {
+		options.FlushIntervalRows = n
 	}
 }
