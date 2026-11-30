@@ -3,6 +3,7 @@ package proto
 import (
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -168,6 +169,16 @@ func (b *Block) Encode(buffer *proto.Buffer, revision uint64) (err error) {
 	return nil
 }
 
+// unexpectedEOF converts an io.EOF that occurs after block decoding has
+// started into io.ErrUnexpectedEOF so callers do not mistake a truncated block
+// for a clean end of stream.
+func unexpectedEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: %v", io.ErrUnexpectedEOF, err)
+	}
+	return err
+}
+
 func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 	if revision > 0 {
 		if err := decodeBlockInfo(reader); err != nil {
@@ -179,10 +190,13 @@ func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 		numCols uint64
 	)
 	if numCols, err = reader.UVarInt(); err != nil {
+		if revision > 0 {
+			return unexpectedEOF(err)
+		}
 		return err
 	}
 	if numRows, err = reader.UVarInt(); err != nil {
-		return err
+		return unexpectedEOF(err)
 	}
 	if numRows > 1_000_000_000 {
 		return &BlockError{
@@ -198,10 +212,10 @@ func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 			columnType string
 		)
 		if columnName, err = reader.Str(); err != nil {
-			return err
+			return unexpectedEOF(err)
 		}
 		if columnType, err = reader.Str(); err != nil {
-			return err
+			return unexpectedEOF(err)
 		}
 		c, err := column.Type(columnType).Column(columnName, b.ServerContext)
 		if err != nil {
@@ -211,7 +225,7 @@ func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 		if revision >= DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION {
 			hasCustom, err := reader.Bool()
 			if err != nil {
-				return err
+				return unexpectedEOF(err)
 			}
 			if hasCustom {
 				return &BlockError{
@@ -226,7 +240,7 @@ func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 				if err := serialize.ReadStatePrefix(reader); err != nil {
 					return &BlockError{
 						Op:         "Decode",
-						Err:        err,
+						Err:        unexpectedEOF(err),
 						ColumnName: columnName,
 					}
 				}
@@ -234,7 +248,7 @@ func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 			if err := c.Decode(reader, int(numRows)); err != nil {
 				return &BlockError{
 					Op:         "Decode",
-					Err:        err,
+					Err:        unexpectedEOF(err),
 					ColumnName: columnName,
 				}
 			}
@@ -265,17 +279,17 @@ func decodeBlockInfo(reader *proto.Reader) error {
 			return err
 		}
 		if _, err := reader.Bool(); err != nil {
-			return err
+			return unexpectedEOF(err)
 		}
 		if _, err := reader.UVarInt(); err != nil {
-			return err
+			return unexpectedEOF(err)
 		}
 		if _, err := reader.Int32(); err != nil {
-			return err
+			return unexpectedEOF(err)
 		}
 	}
 	if _, err := reader.UVarInt(); err != nil {
-		return err
+		return unexpectedEOF(err)
 	}
 	return nil
 }

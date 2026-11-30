@@ -537,8 +537,15 @@ func (h *httpConnect) readData(reader *chproto.Reader, timezone *time.Location, 
 		// contain the literal "__exception__" marker as user data. A genuine
 		// mid-stream exception breaks block decoding instead, surfacing as a
 		// parse error or io.ErrUnexpectedEOF.
-		if errors.Is(err, io.EOF) && (captureBuffer == nil || captureBuffer.Len() == captureMark) {
+		// ch-go's compress.Reader returns "read raw: EOF" when the stream ends
+		// right after a 25-byte compressed-block header with 0 body bytes.
+		// Treat that as a truncated block rather than a clean end of stream.
+		truncatedCompressedBody := errors.Is(err, io.EOF) && strings.Contains(err.Error(), "read raw:")
+		if errors.Is(err, io.EOF) && !truncatedCompressedBody && (captureBuffer == nil || captureBuffer.Len() == captureMark) {
 			return nil, err
+		}
+		if truncatedCompressedBody {
+			err = fmt.Errorf("%w: %v", io.ErrUnexpectedEOF, err)
 		}
 
 		// Check if the captured data holds a framed exception block. The CRLF
