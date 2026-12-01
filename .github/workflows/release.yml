@@ -1,12 +1,18 @@
 name: release
 
-permissions: write-all
+permissions:
+  contents: read
 
 on:
   workflow_dispatch:
+  pull_request_target:
+    types: [closed]
+    branches:
+      - main
 
 jobs:
-  publish:
+  prepare:
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - name: Generate Token
@@ -34,16 +40,78 @@ jobs:
         run: |
           go run internal/cmd/release/main.go
 
-      - name: Commit And Push Changes
+      - name: Create Pull Request
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          VERSION: ${{ steps.release.outputs.RELEASE_TAG }}
         run: |
+          set -euo pipefail
+          branch="release/${VERSION}"
+
           git config --local user.email "ch-integrations-robot@clickhouse.com"
           git config --local user.name "GitHub Action"
+          git checkout -B "$branch"
           git add .
-          git commit -m "Update release notes"
-          git push
+          if git diff --cached --quiet; then
+            echo "No release changes to commit."
+            exit 0
+          fi
+
+          git commit -m "Release ${VERSION}"
+          git push --force origin "$branch"
+
+          title="Release ${VERSION}"
+          body="Automated release PR for \`${VERSION}\` (updates \`CHANGELOG.md\` and \`client_info.go\`)."
+
+          existing="$(gh pr list --repo "$REPO" --head "$branch" \
+            --state open --json number --jq '.[0].number // empty')"
+          if [[ -n "$existing" ]]; then
+            echo "PR #${existing} already open; force-push refreshed it."
+            gh pr edit "$existing" --repo "$REPO" \
+              --title "$title" --body "$body"
+          else
+            gh pr create --repo "$REPO" \
+              --base main --head "$branch" \
+              --title "$title" --body "$body"
+          fi
+
+  publish:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.pull_request.merged == true &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Generate Token
+        id: generate-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ secrets.WORKFLOW_AUTH_PUBLIC_APP_ID }}
+          private-key: ${{ secrets.WORKFLOW_AUTH_PUBLIC_PRIVATE_KEY }}
 
       - name: Publish Draft Release
         env:
-          RELEASE_API_URL: ${{ steps.release.outputs.RELEASE_URL }}
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
         run: |
-            curl -X PATCH -H "Authorization: token ${{ steps.generate-token.outputs.token }}" -H "Accept: application/vnd.github.v3+json" $RELEASE_API_URL -d '{"draft": false}'
+          set -euo pipefail
+          version="${HEAD_REF#release/}"
+          if [[ ! "$version" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Branch '${HEAD_REF}' does not correspond to a release version; skipping."
+            exit 0
+          fi
+
+          release_id=$(gh api "repos/${REPO}/releases?per_page=100" \
+            | jq -r --arg tag "$version" '[.[] | select(.draft == true and .tag_name == $tag)][0].id // empty')
+          if [[ -z "$release_id" ]]; then
+            echo "No draft release found for ${version}; skipping publish."
+            exit 0
+          fi
+
+          gh api --method PATCH "repos/${REPO}/releases/${release_id}" \
+            -f target_commitish="$MERGE_SHA" \
+            -F draft=false
