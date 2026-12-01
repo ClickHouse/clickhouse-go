@@ -44,9 +44,18 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
           REPO: ${{ github.repository }}
+          RELEASE_API_URL: ${{ steps.release.outputs.RELEASE_URL }}
           VERSION: ${{ steps.release.outputs.RELEASE_TAG }}
         run: |
           set -euo pipefail
+          if [[ -z "${VERSION:-}" && -n "${RELEASE_API_URL:-}" ]]; then
+            VERSION="$(gh api "$RELEASE_API_URL" --jq '.tag_name // empty')"
+          fi
+          if [[ ! "${VERSION:-}" =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid or empty release version: '${VERSION:-}'" >&2
+            exit 1
+          fi
+
           branch="release/${VERSION}"
 
           git config --local user.email "ch-integrations-robot@clickhouse.com"
@@ -106,10 +115,14 @@ jobs:
           fi
 
           release_id=$(gh api "repos/${REPO}/releases?per_page=100" \
-            | jq -r --arg tag "$version" '[.[] | select(.draft == true and .tag_name == $tag)][0].id // empty')
+            --jq "[.[] | select(.draft == true and .tag_name == \"${version}\")][0].id // empty")
           if [[ -z "$release_id" ]]; then
-            echo "No draft release found for ${version}; skipping publish."
-            exit 0
+            if gh api "repos/${REPO}/releases/tags/${version}" >/dev/null 2>&1; then
+              echo "Release ${version} is already published."
+              exit 0
+            fi
+            echo "No draft or published release found for ${version}." >&2
+            exit 1
           fi
 
           gh api --method PATCH "repos/${REPO}/releases/${release_id}" \
