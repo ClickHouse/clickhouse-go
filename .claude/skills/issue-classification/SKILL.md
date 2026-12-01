@@ -52,16 +52,21 @@ repository" at the end.
 | Impact | Use when |
 |---|---|
 | **Security** | Two parts. A **vulnerability**: a defect makes the protection weaker: it exposes credentials or data (also a secret that leaks to a log, an error message, a URL, or another host), lets a value change the meaning of a query (injection), skips or weakens a TLS or identity check, corrupts memory (an out-of-bounds write, a use after free), or lets input that the application takes from its users stop the client; also a vulnerability in a dependency. The boundaries "Hostile server or network" and "Dependencies" below say when these count. **Authentication**: an authentication method that does not work or is missing, or how the client takes credentials (for example a token provider or a credentials file); a secret that leaks is a vulnerability, not authentication. Say which part applies: the priority rules of a repo rate the two parts differently. |
-| **Data integrity** | Data that the caller wrote, or a result that the caller reads, is missing, incomplete, or different from the value given or stored, and the client reports no error. This includes a failed operation that the client reports as a success, a server error that the client ignores, overflow, lost precision, a time zone shift, a wrong decode, a stream that loses synchronization, a duplicate write, and a write to the wrong table. |
+| **Data integrity** | Data that the caller wrote, or a result that the caller reads, is missing, incomplete, or different from the value given or stored, and the client reports no error. A write that stays although the client reports an error counts too (see the boundaries). This includes a failed operation that the client reports as a success, a server error that the client ignores, overflow, lost precision, a time zone shift, a wrong decode, a stream that loses synchronization, a duplicate write, and a write to the wrong table. |
 | **Stability** | The process stops in a way that the caller cannot handle as a normal error (abort, segmentation fault, unrecovered panic, stack overflow), a call does not return (deadlock, hang), or a resource leaks until none is left (connections, sockets, memory). Also a thread-safety defect. |
 | **Performance** | The result is correct, but the operation is too slow, or uses too much memory or CPU. Also a request to make an operation faster. |
 
 Boundaries:
 
-- **Data integrity needs "no error".** When the client rejects a value with an error, the
-  issue has no Data integrity impact. When the caller gets an error, but the error is wrong
-  or not clear, the issue has no Data integrity impact either: it has the area API &
-  diagnostics.
+- **Data integrity needs "no error".** When the client rejects a value with an error and
+  stores nothing, the issue has no Data integrity impact. When the caller gets an error, but
+  the error is wrong or not clear, the issue has no Data integrity impact either: it has the
+  area API & diagnostics. One exception: a write that stays in the table although the call
+  reported an error is Data integrity, because the caller cannot know that the data is there
+  (for example, a retry after an error writes the rows a second time). So for a write, check
+  the stored rows, also after an error.
+- **Bytes on the wire.** Other bytes on the wire are not wrong data when the stored and the
+  returned values are correct.
 - **Security and values that are not quoted.** A value or an identifier that the client
   does not quote or escape gets Security only when the issue shows a path from untrusted
   input. A string value that leaves its literal because the client does not escape it is
