@@ -118,6 +118,10 @@ func TestStdContext(t *testing.T) {
 	require.NoError(t, UseContext())
 }
 
+func TestStdSession(t *testing.T) {
+	require.NoError(t, Sessions())
+}
+
 func TestStdProgress(t *testing.T) {
 	require.NoError(t, ProgressProfileLogs())
 }
