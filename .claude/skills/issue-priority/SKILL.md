@@ -13,7 +13,8 @@ description: >
 
 This skill is the single source of truth for the **Priority** of
 `ClickHouse/clickhouse-go` issues. People and automated triage use the same
-rules.
+rules. Apply them in the same way to every reporter: a report of a workload, a
+trace, or a reproduction with the public API is evidence, whoever sends it.
 
 The value goes into the org issue field **Priority** (`Urgent`, `High`,
 `Medium`, `Low`). The field is visible to org members only. An automated tool
@@ -47,9 +48,10 @@ vulnerability that is not public yet").
   (**Security** → **Report a vulnerability**), never in a public issue,
   comment, or pull request. If a public issue reports it, copy the title, the
   text, and the comments of the issue into the report first.
-- Set no Priority on the public issue. Close it with a comment that gives no
-  details, and ask a repository administrator to delete it: closing does not
-  hide the text of the issue.
+- Set no Priority on the public issue, and do not comment on it, close it, or
+  lock it. A maintainer decides whether to close or lock it, or to ask a
+  repository administrator to delete it: closing does not hide the text of the
+  issue.
 - Rate the vulnerability with the rules below, and put the level and its reason
   into the private report as the proposed severity.
 
@@ -75,6 +77,25 @@ look it up in the table below. Use the API, not the file that contains the
 defect: a defect in a helper that only `QueryFormat` calls is Narrow, and a
 defect in the same helper that `Rows.Scan` also calls is Core.
 
+**Then look at the trigger**: the input, the type, the option, or the setup
+that the defect needs. A common method or type alone says little. Rate the
+trigger of the defect, not the trigger of the reproduction in the issue: a
+short reproduction often uses a rare value for a defect that common values also
+show.
+
+- When the defect needs a trigger that few applications have, use **Narrow**,
+  also when the API is Core or Common. Examples: an input that few applications
+  send (control characters in an `Enum` name), an option that is not the
+  default and that no common setup sets, a rare server setting.
+- A trigger that is not the default can still be common, for example a setting
+  that a proxy, a common tool, or a framework sets, or SQL that a common tool
+  generates. Then keep the tier of the API.
+- Count a trigger once: when the tier table already gives a tier to the option
+  (for example the HTTP protocol, which is Common), the option does not lower
+  the tier again.
+- When you cannot tell how common the trigger is, keep the tier of the API.
+- The trigger never gives Satellite, and never raises the tier.
+
 The native interface (`clickhouse.Open`) and the `database/sql` driver use the same connection and
 column code, so a `lib/column/` defect that `Rows.Scan` reaches through either
 interface has the tier of that column type. Both interfaces use the native
@@ -92,7 +113,12 @@ a ch-go defect has the tier of the clickhouse-go path that reaches it.
 
 ## 2. Severity
 
-First name the **impacts** of the issue with the classification skill of this
+**Check the contract first.** Compare the reported behavior with the docs, the
+tests, and the earlier decisions of the maintainers. A request to change a
+behavior that the docs or the tests define is a proposal: rate it as a feature
+request (last row), not as a defect.
+
+Then name the **impacts** of the issue with the classification skill of this
 repository
 ([`../issue-classification/SKILL.md`](../issue-classification/SKILL.md)): none,
 one, or more of Security (part vulnerability or part authentication), Data
@@ -103,10 +129,17 @@ highest row applies:
 
 | Severity                | Use when |
 | ----------------------- | -------- |
-| Wrong data or security  | impact **Data integrity**: the client returns or stores wrong or incomplete data with no error, or reports success for a query that failed; or impact **Security** with a vulnerability (for a vulnerability in a dependency: only when the client calls the vulnerable code) |
-| Broken, no workaround   | the feature fails (an error, a hang, a panic, a leak that ends in a crash or in exhausted connections), and the caller has no reasonable workaround; also a wrong or incomplete error with no workaround: the failure is reported, but its type, code, or message is wrong or lost. The impact **Stability** (a hang, a panic, such a leak) uses this row when the caller has no reasonable workaround |
-| Workaround exists       | the feature fails, but the caller can avoid the failure with a small change in their own code (name the workaround in the reason); also impact **Performance** of a defect: a result that is correct but slow or uses too much memory (a request to make an operation faster is a feature request: last row) |
-| Cosmetic, docs, feature | wrong log or message text, documentation, a feature request; also a request to make an operation faster, and a dependency update (also one for a vulnerability in a dependency, in code that the client does not call) |
+| Wrong data or security  | impact **Data integrity**: the client returns or stores wrong or incomplete data with no error, or reports success for a query that failed, or keeps a write although it reported an error; or impact **Security** with a vulnerability (for a vulnerability in a dependency: only when the client calls the vulnerable code) |
+| Broken, no workaround   | the feature fails (an error, a hang, a panic, a leak that ends in a crash or in exhausted connections), and the caller has no reasonable workaround; also an error of the wrong type or code, when the error handler that the docs describe does not catch it (an error message that is only wrong or not clear is in the last row). The impact **Stability** (a hang, a panic, such a leak) uses this row when the caller has no reasonable workaround; also impact **Performance** when a supported workload can no longer finish within its time or memory budget |
+| Workaround exists       | the feature fails, but the caller can avoid the failure with a small change in their own code (name the workaround in the reason); also impact **Performance** of a defect: a correct result with a measured slowdown or memory use that materially delays a workload, and a Performance defect with no measurement yet (a request to make an operation faster is a feature request: last row) |
+| Cosmetic, docs, feature | wrong log or message text (also an error message that is wrong, not clear, or incomplete when the type and the code of the error are correct, for example for an input that is not valid and that the client rejects with an awkward message), documentation, a feature request; also a request to make an operation faster, and a dependency update (also one for a vulnerability in a dependency, in code that the client does not call); also impact **Performance** of a defect with a small measured effect on the workload (for example 5% slower) |
+
+**A reasonable workaround** keeps the result that the caller asked for, in the
+caller's setup, with a small and safe change (name it in the reason). These are
+not reasonable workarounds: a change to another protocol or transport, skipping
+a required authentication or TLS check, and a check of every returned row or
+value. When the only workaround is one of these, use the row "Broken, no
+workaround".
 
 An issue that has the impact Security with no vulnerability (an authentication
 method that does not work or is missing) does not use the first row. Rate an
@@ -175,8 +208,12 @@ Write one line with the value:
 
 `<tier> (<path>) · <impacts, or "no impact"> · <severity> · <modifiers, or "no modifier"> → <level>.`
 
-Name the workaround when the severity is "Workaround exists". When the
-confidence is `LOW`, say what is missing.
+Name the workaround when the severity is "Workaround exists". When the trigger
+sets the tier, name it after the path, for example
+`Narrow (Rows.Scan of Enum8; trigger: control characters in an Enum name)`.
+For the impact Performance, give the measurements before and after, and the
+limit that the workload hits. When the confidence is `LOW`, say what is
+missing.
 
 ## 7. Root cause in ch-go
 
