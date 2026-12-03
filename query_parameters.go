@@ -54,6 +54,7 @@ func bindQueryOrAppendParameters(paramsProtocolSupport bool, options *QueryOptio
 		len(args) > 0 &&
 		hasQueryParams(query) {
 		options.parameters = make(Parameters, len(args))
+		identifiers := identifierParams(query)
 		for _, a := range args {
 			switch p := a.(type) {
 			case driver.NamedValue:
@@ -71,6 +72,16 @@ func bindQueryOrAppendParameters(paramsProtocolSupport bool, options *QueryOptio
 				// and only quotes values nested inside arrays, maps, and
 				// tuples. formatValue below applies the nested (quoted)
 				// rules, so these skip it.
+				if _, ok := identifiers[p.Name]; ok {
+					switch v := p.Value.(type) {
+					case string:
+						options.parameters[p.Name] = v
+						continue
+					case *string:
+						options.parameters[p.Name] = *v
+						continue
+					}
+				}
 				switch v := p.Value.(type) {
 				case string:
 					options.parameters[p.Name] = namedStringEscaper.Replace(v)
@@ -170,6 +181,58 @@ func hasQueryParams(query string) bool {
 		i = end
 	}
 	return hasQueryParamsRe.Match(masked)
+}
+
+// maskProtectedRegions returns query with heredoc literals, quoted strings and
+// identifiers, and comments blanked out, the same regions hasQueryParams skips.
+// Newlines are kept so a match does not span lines it could not span before.
+func maskProtectedRegions(query string) []byte {
+	masked := []byte(query)
+	blank := func(from, to int) {
+		for j := from; j <= to; j++ {
+			if masked[j] != '\n' {
+				masked[j] = ' '
+			}
+		}
+	}
+	var state bindQuoteState
+	for i := 0; i < len(query); i++ {
+		if end := state.skipHeredoc(query, i); end > i {
+			blank(i, end)
+			i = end
+			continue
+		}
+		protected := state.inProtectedContext()
+		end := state.update(query, i)
+		if protected || state.inProtectedContext() {
+			blank(i, end)
+		}
+		i = end
+	}
+	return masked
+}
+
+var queryParamPlaceholderRe = regexp.MustCompile(`{\s*([A-Za-z_][A-Za-z0-9_]*)\s*:\s*([^{}]+?)\s*}`)
+
+// identifierParams returns the names of the parameters that every placeholder
+// in query declares as {name:Identifier}. The server uses an Identifier value
+// as it is, without the text unescaping it applies to other types, so a
+// string for such a parameter must not be escaped. A name that also appears
+// with another type is left out, because one value cannot serve both readers.
+func identifierParams(query string) map[string]struct{} {
+	names := make(map[string]struct{})
+	other := make(map[string]struct{})
+	for _, m := range queryParamPlaceholderRe.FindAllSubmatch(maskProtectedRegions(query), -1) {
+		if string(m[2]) == "Identifier" {
+			names[string(m[1])] = struct{}{}
+		} else {
+			other[string(m[1])] = struct{}{}
+		}
+	}
+	for name := range other {
+		delete(names, name)
+	}
+	return names
 }
 
 // isNilParamValue reports whether v is nil itself or a typed nil pointer —
