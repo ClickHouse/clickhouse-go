@@ -294,6 +294,12 @@ func (std *stdDriver) QueryContext(ctx context.Context, query string, args []dri
 	}
 
 	r, err := std.conn.query(ctx, func(nativeTransport, error) {}, query, rebind(args)...)
+	if errors.Is(err, io.EOF) {
+		// The server ended the stream before sending any block: the statement
+		// produced no result set. database/sql retries driver.ErrBadConn, which
+		// would run such a statement (INSERT, CREATE, SET) again.
+		return emptyRows{}, nil
+	}
 	if isConnBrokenError(err) {
 		std.logger.Error("query context got a fatal error, resetting connection", slog.Any("error", err))
 		return nil, driver.ErrBadConn
@@ -379,6 +385,14 @@ func (s *stdBatch) Query(args []driver.Value) (driver.Rows, error) {
 }
 
 func (s *stdBatch) Close() error { return nil }
+
+// emptyRows is the result of a statement without a result set, returned by
+// QueryContext when the server ends the stream before the first block.
+type emptyRows struct{}
+
+func (emptyRows) Columns() []string              { return nil }
+func (emptyRows) Close() error                   { return nil }
+func (emptyRows) Next(dest []driver.Value) error { return io.EOF }
 
 type stdRows struct {
 	rows   *rows
