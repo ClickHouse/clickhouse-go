@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"testing"
@@ -50,5 +51,28 @@ func TestQueryContextNoResultSetIsNotEmpty(t *testing.T) {
 	}
 	if conn.queries != 1 {
 		t.Errorf("query calls = %d, want 1", conn.queries)
+	}
+}
+
+// wrappedEOFConnect fails its query with a wrapped io.EOF, which is a read
+// failure rather than the clean end of stream the server sends for a statement
+// without a result set.
+type wrappedEOFConnect struct{ noResultConnect }
+
+func (c *wrappedEOFConnect) query(context.Context, nativeTransportRelease, string, ...any) (*rows, error) {
+	c.queries++
+	return nil, fmt.Errorf("query processing: failed to read first block packet: %w", io.EOF)
+}
+
+func TestQueryContextWrappedEOFIsStillABrokenConn(t *testing.T) {
+	conn := &wrappedEOFConnect{}
+	std := &stdDriver{conn: conn, logger: slog.Default()}
+
+	rows, err := std.QueryContext(context.Background(), "SELECT 1", nil)
+	if !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("QueryContext() error = %v, want driver.ErrBadConn for a failed read", err)
+	}
+	if rows != nil {
+		t.Fatalf("QueryContext() rows = %v, want nil", rows)
 	}
 }
