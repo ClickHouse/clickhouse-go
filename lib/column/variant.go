@@ -1,9 +1,11 @@
 package column
 
 import (
+	"cmp"
 	"database/sql/driver"
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/ClickHouse/ch-go/proto"
 
@@ -46,13 +48,24 @@ func (c *Variant) parse(t Type, sc *ServerContext) (_ *Variant, err error) {
 	}
 	appendElement(params)
 
-	c.columnTypeIndex = make(map[string]uint8, len(elements))
+	columns := make([]Interface, 0, len(elements))
 	for _, columnType := range elements {
 		column, err := columnType.Column("", sc)
 		if err != nil {
 			return nil, err
 		}
 
+		columns = append(columns, column)
+	}
+
+	// The server numbers Variant members by their type names in sorted order, whatever
+	// order the type text lists them in, so the discriminators must follow that order.
+	slices.SortStableFunc(columns, func(a, b Interface) int {
+		return cmp.Compare(string(a.Type()), string(b.Type()))
+	})
+
+	c.columnTypeIndex = make(map[string]uint8, len(columns))
+	for _, column := range columns {
 		c.addColumn(column)
 	}
 
