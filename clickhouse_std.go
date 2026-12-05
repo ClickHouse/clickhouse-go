@@ -416,8 +416,24 @@ func (r *stdRows) ColumnTypeDatabaseTypeName(idx int) string {
 }
 
 func (r *stdRows) ColumnTypeNullable(idx int) (nullable, ok bool) {
-	_, ok = r.rows.block.Columns[idx].(*column.Nullable)
+	_, ok = underlyingColumn(r.rows.block.Columns[idx]).(*column.Nullable)
 	return ok, true
+}
+
+// underlyingColumn unwraps the columns that carry another column, such as
+// LowCardinality and SimpleAggregateFunction, so a Nullable type inside them is
+// still reported as nullable.
+func underlyingColumn(col column.Interface) column.Interface {
+	if _, ok := col.(*column.Nullable); ok {
+		return col
+	}
+	switch c := col.(type) {
+	case *column.LowCardinality:
+		return underlyingColumn(c.Base())
+	case *column.SimpleAggregateFunction:
+		return underlyingColumn(c.Base())
+	}
+	return col
 }
 
 func (r *stdRows) ColumnTypePrecisionScale(idx int) (precision, scale int64, ok bool) {
