@@ -247,6 +247,15 @@ func (c *Dynamic) AppendRow(v any) error {
 	if requestedType != "" {
 		var col Interface
 		colIndex, ok := c.columnIndexByType[requestedType]
+		if !ok {
+			// the hint may spell the type differently than a type already added
+			for i, existing := range c.columns {
+				if sameTypeName(string(existing.Type()), requestedType) {
+					colIndex, ok = i, true
+					break
+				}
+			}
+		}
 		if ok {
 			col = c.columns[colIndex]
 		} else {

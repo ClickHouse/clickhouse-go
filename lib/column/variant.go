@@ -206,6 +206,15 @@ func (c *Variant) AppendRow(v any) error {
 	if requestedType != "" {
 		typeIndex, ok := c.columnTypeIndex[requestedType]
 		if !ok {
+			// the hint may spell the member type differently than the column type does
+			for i, col := range c.columns {
+				if sameTypeName(string(col.Type()), requestedType) {
+					typeIndex, ok = uint8(i), true
+					break
+				}
+			}
+		}
+		if !ok {
 			return fmt.Errorf("value %v cannot be stored in variant column %s with requested type %s: type not present in variant", v, c.chType, requestedType)
 		}
 
