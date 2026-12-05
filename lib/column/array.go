@@ -52,8 +52,15 @@ parse:
 		}
 	}
 	if col.depth != 0 {
-		if col.values, err = Type(typeStr).Column(col.name, sc); err != nil {
+		inner := Type(typeStr)
+		if col.values, err = inner.Column(col.name, sc); err != nil {
 			return nil, err
+		}
+		// The parser rewrites Time(P)/DateTime(P) aliases to the 64-bit names
+		// the server reports; substitute that name here. Any other wrapper
+		// (geometry, Nested, ...) keeps the name the caller supplied.
+		if alias, ok := aliasWithPrecision(inner); ok && alias != inner {
+			col.chType = Type(strings.Repeat("Array(", col.depth) + string(alias) + strings.Repeat(")", col.depth))
 		}
 		offsetScanTypes := make([]reflect.Type, 0, col.depth)
 		col.offsets, col.scanType = make([]*offset, 0, col.depth), col.values.ScanType()
@@ -78,9 +85,7 @@ func (col *Array) Base() Interface {
 }
 
 func (col *Array) Type() Type {
-	// rebuild from the inner type so alias-resolved names (e.g. Time(3) ->
-	// Time64(3)) propagate; matches how Nullable builds its type name
-	return Type(strings.Repeat("Array(", col.depth) + string(col.values.Type()) + strings.Repeat(")", col.depth))
+	return col.chType
 }
 
 func (col *Array) ScanType() reflect.Type {

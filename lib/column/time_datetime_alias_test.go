@@ -48,3 +48,28 @@ func TestTimeDateTimePrecisionAliasTimezone(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "UTC", dt.col.Location.String())
 }
+
+// Only the alias-rewritten names are substituted inside Array; geometry and
+// Nested arrays keep the name the caller supplied (see #2224 review).
+func TestArrayTypeKeepsStoredName(t *testing.T) {
+	tests := []struct {
+		typeName string
+		expected Type
+	}{
+		{"Array(Time(6))", "Array(Time64(6))"},
+		{"Array(Time(0))", "Array(Time)"},
+		{"Array(DateTime(3, 'UTC'))", "Array(DateTime64(3, 'UTC'))"},
+		{"Array(Ring)", "Array(Ring)"},
+		{"Array(Polygon)", "Array(Polygon)"},
+		{"Array(LineString)", "Array(LineString)"},
+		{"Array(MultiPolygon)", "Array(MultiPolygon)"},
+		{"Array(Nested(a UInt8))", "Array(Nested(a UInt8))"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.typeName, func(t *testing.T) {
+			col, err := Type(tt.typeName).Column("test", &ServerContext{})
+			require.NoError(t, err)
+			assert.Equal(t, tt.expected, col.Type())
+		})
+	}
+}
