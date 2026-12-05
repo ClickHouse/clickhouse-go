@@ -21,13 +21,16 @@ func TestColVariant_parse(t *testing.T) {
 		{typ: "Variant(Array(Map(String, String)), Map(String, Int64))", expectedTypes: []Type{"Array(Map(String, String))", "Map(String, Int64)"}},
 		{typ: "Variant(Array(Map(String, Tuple(a String, b Int64))), Map(String, Int64))", expectedTypes: []Type{"Array(Map(String, Tuple(a String, b Int64)))", "Map(String, Int64)"}},
 		// Issue #2073: quoted delimiters must not hide or split Variant members.
-		{typ: "Variant(Tuple(`z)` Int8), String)", expectedTypes: []Type{"Tuple(`z)` Int8)", "String"}},
-		{typ: "Variant(Tuple(\"x(y\" Int8), String)", expectedTypes: []Type{"Tuple(\"x(y\" Int8)", "String"}},
-		{typ: "Variant(Tuple(`a, b` Int8, `c\\` d` String), String)", expectedTypes: []Type{"Tuple(`a, b` Int8, `c\\` d` String)", "String"}},
+		{typ: "Variant(Tuple(`z)` Int8), String)", expectedTypes: []Type{"String", "Tuple(`z)` Int8)"}},
+		{typ: "Variant(Tuple(\"x(y\" Int8), String)", expectedTypes: []Type{"String", "Tuple(\"x(y\" Int8)"}},
+		{typ: "Variant(Tuple(`a, b` Int8, `c\\` d` String), String)", expectedTypes: []Type{"String", "Tuple(`a, b` Int8, `c\\` d` String)"}},
 		{typ: "Variant(Enum8('x)y' = 1, 'z' = 2), String)", expectedTypes: []Type{"Enum8('x)y' = 1, 'z' = 2)", "String"}},
 		{typ: Type("Variant(" + escapedTuple + ", UInt64)"), expectedTypes: []Type{escapedTuple, "UInt64"}},
 		{typ: Type("Variant(\n\t" + formattedTuple + ",\n\tUInt64)"), expectedTypes: []Type{formattedTuple, "UInt64"}},
 		{typ: Type("Variant(" + controlTuple + ", UInt64)"), expectedTypes: []Type{controlTuple, "UInt64"}},
+		// Issue #2230: members are numbered in the server's sorted order, not the order of the type text.
+		{typ: "Variant(Int64, Float64)", expectedTypes: []Type{"Float64", "Int64"}},
+		{typ: "Variant(UInt64, String, Array(UInt8))", expectedTypes: []Type{"Array(UInt8)", "String", "UInt64"}},
 		{typ: "Variant(Array(Tuple(`a, b` Int8, `z)` String)), UInt64)", expectedTypes: []Type{"Array(Tuple(`a, b` Int8, `z)` String))", "UInt64"}},
 		{typ: "Variant(Map(String, Tuple(`x(y` Int8, `c\\` d` String)), UInt64)", expectedTypes: []Type{"Map(String, Tuple(`x(y` Int8, `c\\` d` String))", "UInt64"}},
 	}
