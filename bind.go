@@ -446,6 +446,17 @@ func callValuerValue(vr std_driver.Valuer) (std_driver.Value, error) {
 	return vr.Value()
 }
 
+// valuerElement unwraps one array/map element: a driver.Valuer binds by its
+// Value() result (issue #2221), everything else is unchanged. callValuerValue
+// turns a typed nil pointer Valuer into nil, which formatValueAt renders as
+// NULL nested inside the array.
+func valuerElement(v any) (any, error) {
+	if fn, ok := v.(std_driver.Valuer); ok {
+		return callValuerValue(fn)
+	}
+	return v, nil
+}
+
 func bindNamed(tz *time.Location, query string, args ...any) (_ string, err error) {
 	var (
 		lastMatchIndex = -1
@@ -769,7 +780,13 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 		}
 		values := make([]string, 0, v.Len())
 		for i := 0; i < v.Len(); i++ {
-			val, err := formatValueAt(tz, scale, v.Index(i).Interface(), mode, true)
+			// A driver.Valuer element binds by Value(), as top-level Valuer
+			// parameters do (issue #2221); a nil result formats as NULL.
+			elem, err := valuerElement(v.Index(i).Interface())
+			if err != nil {
+				return "", err
+			}
+			val, err := formatValueAt(tz, scale, elem, mode, true)
 			if err != nil {
 				return "", err
 			}
@@ -1013,7 +1030,11 @@ func commonBigIntConvFunc(v reflect.Value) (string, bool) {
 func join[E any](tz *time.Location, scale TimeUnit, values []E, mode formatMode) (string, error) {
 	items := make([]string, len(values))
 	for i := range values {
-		val, err := formatValueAt(tz, scale, values[i], mode, true)
+		elem, err := valuerElement(values[i])
+		if err != nil {
+			return "", err
+		}
+		val, err := formatValueAt(tz, scale, elem, mode, true)
 		if err != nil {
 			return "", err
 		}

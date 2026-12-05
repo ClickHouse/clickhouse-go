@@ -54,4 +54,40 @@ func TestValuerQueryParameter(t *testing.T) {
 		require.Error(t, err)
 		assert.Equal(t, errValuerValue, err)
 	})
+
+	// Issue #2221 also covers Valuer elements inside array parameters: without
+	// element unwrapping each element falls through to fmt.Sprint of the struct
+	// ("{alice true}").
+	func() {
+		cases := []struct {
+			name  string
+			query string
+			value any
+			want  string
+		}{
+			{"[]sql.NullString", "SELECT {p:Array(Nullable(String))}",
+				[]sql.NullString{{String: "alice", Valid: true}, {}}, `['alice', NULL]`},
+			{"[]any with sql.NullInt64", "SELECT {p:Array(Nullable(Int64))}",
+				[]any{sql.NullInt64{Int64: 42, Valid: true}, nil}, `[42, NULL]`},
+			{"[]any with typed nil pointer Valuer", "SELECT {p:Array(Nullable(String))}",
+				[]any{(*sql.NullString)(nil)}, `[NULL]`},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := &QueryOptions{}
+				_, err := bindQueryOrAppendParameters(true, opts, tc.query, time.UTC,
+					driver.NamedValue{Name: "p", Value: tc.value})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, opts.parameters["p"])
+			})
+		}
+
+		t.Run("element Value error surfaces", func(t *testing.T) {
+			opts := &QueryOptions{}
+			_, err := bindQueryOrAppendParameters(true, opts, "SELECT {p:Array(Nullable(String))}", time.UTC,
+				driver.NamedValue{Name: "p", Value: []any{failingValuer{}}})
+			require.Error(t, err)
+			assert.Equal(t, errValuerValue, err)
+		})
+	}()
 }
