@@ -294,6 +294,14 @@ func (std *stdDriver) QueryContext(ctx context.Context, query string, args []dri
 	}
 
 	r, err := std.conn.query(ctx, func(nativeTransport, error) {}, query, rebind(args)...)
+	if err == io.EOF {
+		// The server ended the stream before sending any block: the statement
+		// produced no result set. database/sql retries driver.ErrBadConn, which
+		// would run such a statement (INSERT, CREATE, SET) again.
+		// Only the bare sentinel means a clean end of stream; firstBlockImpl
+		// wraps read failures, so a wrapped io.EOF is still a broken connection.
+		return emptyRows{}, nil
+	}
 	if isConnBrokenError(err) {
 		std.logger.Error("query context got a fatal error, resetting connection", slog.Any("error", err))
 		return nil, driver.ErrBadConn
@@ -380,6 +388,14 @@ func (s *stdBatch) Query(args []driver.Value) (driver.Rows, error) {
 
 func (s *stdBatch) Close() error { return nil }
 
+// emptyRows is the result of a statement without a result set, returned by
+// QueryContext when the server ends the stream before the first block.
+type emptyRows struct{}
+
+func (emptyRows) Columns() []string              { return nil }
+func (emptyRows) Close() error                   { return nil }
+func (emptyRows) Next(dest []driver.Value) error { return io.EOF }
+
 type stdRows struct {
 	rows   *rows
 	logger *slog.Logger
@@ -400,8 +416,24 @@ func (r *stdRows) ColumnTypeDatabaseTypeName(idx int) string {
 }
 
 func (r *stdRows) ColumnTypeNullable(idx int) (nullable, ok bool) {
-	_, ok = r.rows.block.Columns[idx].(*column.Nullable)
+	_, ok = underlyingColumn(r.rows.block.Columns[idx]).(*column.Nullable)
 	return ok, true
+}
+
+// underlyingColumn unwraps the columns that carry another column, such as
+// LowCardinality and SimpleAggregateFunction, so a Nullable type inside them is
+// still reported as nullable.
+func underlyingColumn(col column.Interface) column.Interface {
+	if _, ok := col.(*column.Nullable); ok {
+		return col
+	}
+	switch c := col.(type) {
+	case *column.LowCardinality:
+		return underlyingColumn(c.Base())
+	case *column.SimpleAggregateFunction:
+		return underlyingColumn(c.Base())
+	}
+	return col
 }
 
 func (r *stdRows) ColumnTypePrecisionScale(idx int) (precision, scale int64, ok bool) {

@@ -64,6 +64,12 @@ func (col *LowCardinality) Reset() {
 	col.append.keys = col.append.keys[:0]
 }
 
+// Base returns the column that holds the values; a nullable type is carried by
+// this column, so callers must look through it to see the nullability.
+func (col *LowCardinality) Base() Interface {
+	return col.index
+}
+
 func (col *LowCardinality) Name() string {
 	return col.name
 }

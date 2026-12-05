@@ -18,6 +18,12 @@ func (col *SimpleAggregateFunction) Reset() {
 	col.base.Reset()
 }
 
+// Base returns the column that holds the values; a nullable type is carried by
+// this column, so callers must look through it to see the nullability.
+func (col *SimpleAggregateFunction) Base() Interface {
+	return col.base
+}
+
 func (col *SimpleAggregateFunction) Name() string {
 	return col.name
 }
