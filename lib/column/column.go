@@ -14,6 +14,57 @@ var colUnEscape = strings.NewReplacer("\\`", "`", "\\\\", "\\")
 
 type Type string
 
+// sameTypeName reports whether two type names differ at most in whitespace
+// outside quotes, e.g. "Decimal(9,2)" and "Decimal(9, 2)", or a Tuple name
+// written on one line and on several lines.
+func sameTypeName(a, b string) bool {
+	return a == b || canonicalTypeName(a) == canonicalTypeName(b)
+}
+
+func canonicalTypeName(s string) string {
+	var (
+		sb      strings.Builder
+		quote   byte
+		escaped bool
+		space   bool
+	)
+	sb.Grow(len(s))
+	for i := range len(s) {
+		c := s[i]
+		if quote != 0 {
+			sb.WriteByte(c)
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == quote:
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case ' ', '\t', '\n', '\r', '\f', '\v':
+			space = true
+			continue
+		case '(', ')', ',':
+			// no space around punctuation
+		default:
+			if space && sb.Len() > 0 {
+				if last := sb.String()[sb.Len()-1]; last != '(' && last != ',' {
+					sb.WriteByte(' ')
+				}
+			}
+			if c == '\'' || c == '"' || c == '`' {
+				quote = c
+			}
+		}
+		space = false
+		sb.WriteByte(c)
+	}
+	return sb.String()
+}
+
 func (t Type) params() string {
 	switch start, end := strings.Index(string(t), "("), strings.LastIndex(string(t), ")"); {
 	case len(t) == 0, start <= 0, end <= 0, end < start:

@@ -3,6 +3,8 @@ package column
 import (
 	"testing"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/chcol"
+	"github.com/shopspring/decimal"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -97,4 +99,59 @@ func TestColVariant_appendNullRow(t *testing.T) {
 
 	require.Equal(t, 1, len(col.discriminators))
 	require.Equal(t, VariantNullDiscriminator, col.discriminators[0])
+}
+
+func TestColVariant_AppendRow_typeHintSpelling(t *testing.T) {
+	const columnType = "Variant(Decimal(9, 2), Map(String, UInt64), Tuple(a String, b UInt8), String)"
+
+	cases := []struct {
+		hint          string
+		expectedIndex uint8
+	}{
+		{"Decimal(9, 2)", 0},
+		{"Decimal(9,2)", 0},
+		{"Map(String,UInt64)", 1},
+		{"Tuple(a String,b UInt8)", 2},
+		{"Tuple(\n    a String,\n    b UInt8\n)", 2},
+		{"String", 3},
+	}
+
+	for _, c := range cases {
+		t.Run(c.hint, func(t *testing.T) {
+			col, err := (&Variant{name: "v"}).parse(columnType, nil)
+			require.NoError(t, err)
+
+			value := any("x")
+			switch c.expectedIndex {
+			case 0:
+				value = decimal.New(125, -2)
+			case 1:
+				value = map[string]uint64{"a": 1}
+			case 2:
+				value = []any{"x", uint8(1)}
+			}
+			require.NoError(t, col.AppendRow(chcol.NewVariantWithType(value, c.hint)))
+			require.Equal(t, []uint8{c.expectedIndex}, col.discriminators)
+			require.Equal(t, 1, col.columns[c.expectedIndex].Rows())
+			require.Len(t, col.columns, 4)
+		})
+	}
+
+	col, err := (&Variant{name: "v"}).parse(columnType, nil)
+	require.NoError(t, err)
+	err = col.AppendRow(chcol.NewVariantWithType(decimal.New(1, 0), "Decimal(9, 3)"))
+	require.ErrorContains(t, err, "type not present in variant")
+}
+
+func TestColDynamic_AppendRow_typeHintSpelling(t *testing.T) {
+	col, err := (&Dynamic{name: "d"}).parse("Dynamic", &ServerContext{VersionMajor: 25, VersionMinor: 6})
+	require.NoError(t, err)
+
+	require.NoError(t, col.AppendRow(chcol.NewDynamicWithType(decimal.New(125, -2), "Decimal(9, 2)")))
+	require.NoError(t, col.AppendRow(chcol.NewDynamicWithType(decimal.New(250, -2), "Decimal(9,2)")))
+
+	// one type, however it is written, so the block header names it once
+	require.Equal(t, 1, col.totalTypes)
+	require.Len(t, col.columns, 1)
+	require.Equal(t, []int{0, 0}, col.discriminators)
 }
