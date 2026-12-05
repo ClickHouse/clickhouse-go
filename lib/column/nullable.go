@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"reflect"
+	"strings"
 	"time"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -28,6 +29,9 @@ func (col *Nullable) Name() string {
 }
 
 func (col *Nullable) parse(t Type, sc *ServerContext) (_ *Nullable, err error) {
+	if !strings.HasPrefix(string(t), "Nullable(") || !strings.HasSuffix(string(t), ")") {
+		return nil, &UnsupportedColumnTypeError{t: t}
+	}
 	col.enable = true
 	if col.base, err = Type(t.params()).Column(col.name, sc); err != nil {
 		return nil, err

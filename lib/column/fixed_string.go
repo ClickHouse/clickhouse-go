@@ -6,6 +6,8 @@ import (
 	"encoding"
 	"fmt"
 	"reflect"
+	"strconv"
+	"strings"
 
 	"github.com/ClickHouse/ch-go/proto"
 
@@ -26,9 +28,14 @@ func (col *FixedString) Name() string {
 }
 
 func (col *FixedString) parse(t Type) (*FixedString, error) {
-	if _, err := fmt.Sscanf(string(t), "FixedString(%d)", &col.col.Size); err != nil {
-		return nil, err
+	if !strings.HasPrefix(string(t), "FixedString(") || !strings.HasSuffix(string(t), ")") {
+		return nil, &UnsupportedColumnTypeError{t: t}
 	}
+	size, err := strconv.Atoi(strings.TrimSpace(t.params()))
+	if err != nil {
+		return nil, &UnsupportedColumnTypeError{t: t}
+	}
+	col.col.Size = size
 	return col, nil
 }
 
