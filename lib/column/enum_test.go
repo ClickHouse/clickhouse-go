@@ -281,3 +281,60 @@ func createValidEnumsRange(min, max int) []int {
 	}
 	return resultRange
 }
+
+func TestEnumRejectsInvalidTypeNames(t *testing.T) {
+	invalid := []string{
+		"Enum8('a' = 1, 'b' = 1)",
+		"Enum8('a' = 1, 'a' = 2)",
+		"Enum8('a', 'a')",
+		"Enum8('a' = 200)",
+		"Enum8('a' = 128)",
+		"Enum8('a' = -129)",
+		"Enum8('a' = 127, 'b')",
+		"Enum16('a' = 40000)",
+		"Enum16('a' = 32768)",
+		"Enum16('a' = -32769)",
+		"Enum16('a' = 32767, 'b')",
+		"Enum16('a' = 1, 'b' = 1)",
+		"Enum16('a' = 1, 'a' = 2)",
+		"Nullable(Enum8('a' = 1, 'b' = 1))",
+		"Nullable(Enum8('a' = 1, 'a' = 2))",
+		"Nullable(Enum16('a' = 40000))",
+		"Array(Enum8('a' = 200))",
+	}
+	for _, typ := range invalid {
+		t.Run(typ, func(t *testing.T) {
+			col, err := Type(typ).Column("x", nil)
+			assert.Error(t, err)
+			assert.Nil(t, col)
+		})
+	}
+
+	valid := []string{
+		"Enum8('a' = 1, 'b' = 2)",
+		"Enum8('a' = -128, 'b' = 127)",
+		"Enum8('a' = 126, 'b')",
+		"Enum8('a', 'b')",
+		"Enum16('a' = -32768, 'b' = 32767)",
+		"Enum16('a' = 32766, 'b')",
+		"Enum16('a' = 300, 'b' = 1000)",
+		"Nullable(Enum8('a' = 1, 'b' = 2))",
+		// same name in different case is a different name
+		"Enum8('a' = 1, 'A' = 2)",
+		// quoted names with escaped quotes, commas and backslashes stay valid
+		`Enum8('it\'s' = 1, 'a,b' = 2, 'c\\' = 3, 'x = 4' = 4)`,
+		// the same text only after unescaping is a duplicate, not before
+		`Enum8('a\'b' = 1, 'a' = 2)`,
+	}
+	for _, typ := range valid {
+		t.Run(typ, func(t *testing.T) {
+			col, err := Type(typ).Column("x", nil)
+			assert.NoError(t, err)
+			assert.NotNil(t, col)
+		})
+	}
+
+	// duplicates that only exist after unescaping
+	_, err := Type(`Enum8('a\'b' = 1, 'a\'b' = 2)`).Column("x", nil)
+	assert.Error(t, err)
+}
