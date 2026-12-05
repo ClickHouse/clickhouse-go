@@ -149,6 +149,10 @@ func (t Type) Column(name string, sc *ServerContext) (Interface, error) {
 		return &Time{name: name, chType: "Time"}, nil
 	}
 
+	if alias, ok := aliasWithPrecision(t); ok {
+		return Type(alias).Column(name, sc)
+	}
+
 	switch strType := string(t); {
 	case strings.HasPrefix(string(t), "Map("):
 		return (&Map{name: name}).parse(t, sc)

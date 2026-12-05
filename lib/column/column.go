@@ -3,6 +3,7 @@ package column
 import (
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -21,6 +22,41 @@ func (t Type) params() string {
 	default:
 		return string(t[start+1 : end])
 	}
+}
+
+// aliasWithPrecision rewrites Time(P) and DateTime(P[, 'tz']) names, which the
+// server treats as aliases: with a precision P > 0 they are Time64(P) and
+// DateTime64(P[, 'tz']), with P = 0 they are the plain types. See
+// src/DataTypes/registerDataTypeDateTime.cpp in the ClickHouse server.
+func aliasWithPrecision(t Type) (Type, bool) {
+	var base string
+	switch strType := string(t); {
+	case strings.HasPrefix(strType, "Time("):
+		base = "Time"
+	case strings.HasPrefix(strType, "DateTime(") && !strings.HasPrefix(strType, "DateTime64"):
+		base = "DateTime"
+	default:
+		return t, false
+	}
+	params := t.params()
+	precision, tz := params, ""
+	if comma := strings.IndexByte(params, ','); comma >= 0 {
+		precision, tz = params[:comma], strings.TrimSpace(params[comma+1:])
+	}
+	p, err := strconv.ParseInt(strings.TrimSpace(precision), 10, 8)
+	if err != nil || p < 0 {
+		return t, false
+	}
+	if p == 0 {
+		if tz == "" {
+			return Type(base), true
+		}
+		return Type(base+"("+tz+")"), true
+	}
+	if tz == "" {
+		return Type(base + "64(" + strconv.FormatInt(p, 10) + ")"), true
+	}
+	return Type(base + "64(" + strconv.FormatInt(p, 10) + ", " + tz + ")"), true
 }
 
 func indexTopLevelComma(s string) int {

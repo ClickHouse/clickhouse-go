@@ -78,7 +78,9 @@ func (col *Array) Base() Interface {
 }
 
 func (col *Array) Type() Type {
-	return col.chType
+	// rebuild from the inner type so alias-resolved names (e.g. Time(3) ->
+	// Time64(3)) propagate; matches how Nullable builds its type name
+	return Type(strings.Repeat("Array(", col.depth) + string(col.values.Type()) + strings.Repeat(")", col.depth))
 }
 
 func (col *Array) ScanType() reflect.Type {
