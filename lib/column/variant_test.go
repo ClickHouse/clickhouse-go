@@ -155,3 +155,28 @@ func TestColDynamic_AppendRow_typeHintSpelling(t *testing.T) {
 	require.Len(t, col.columns, 1)
 	require.Equal(t, []int{0, 0}, col.discriminators)
 }
+
+func TestSameTypeName_whitespace(t *testing.T) {
+	equal := [][2]string{
+		{"Tuple(`a`String)", "Tuple(`a` String)"},
+		{`Tuple("a b"String, c Int8)`, `Tuple("a b" String,c Int8)`},
+		{"Enum8('x' = 1, 'y' = 2)", "Enum8('x'=1,'y'=2)"},
+		{"Enum8('x'= 1)", "Enum8('x' =1)"},
+		{"Enum8(\n 'x'\t=\n1\n)", "Enum8('x'=1)"},
+		{"Tuple(a  String)", "Tuple(a\nString)"},
+	}
+	for _, c := range equal {
+		assert.True(t, sameTypeName(c[0], c[1]), "%q == %q", c[0], c[1])
+	}
+	different := [][2]string{
+		{"Tuple(a String)", "Tuple(aString)"},
+		{"Tuple(a String)", "Tuple(a Int8)"},
+		{"Enum8('x' = 1)", "Enum8('x' = 2)"},
+		{"Enum8('x' = 1)", "Enum8('y' = 1)"},
+		{"Tuple(`a b` String)", "Tuple(`ab` String)"},
+		{"Enum8('x y' = 1)", "Enum8('x  y' = 1)"},
+	}
+	for _, c := range different {
+		assert.False(t, sameTypeName(c[0], c[1]), "%q != %q", c[0], c[1])
+	}
+}

@@ -43,26 +43,40 @@ func canonicalTypeName(s string) string {
 			}
 			continue
 		}
-		switch c {
-		case ' ', '\t', '\n', '\r', '\f', '\v':
+		if isTypeSpace(c) {
 			space = true
 			continue
-		case '(', ')', ',':
-			// no space around punctuation
-		default:
-			if space && sb.Len() > 0 {
-				if last := sb.String()[sb.Len()-1]; last != '(' && last != ',' {
-					sb.WriteByte(' ')
-				}
-			}
-			if c == '\'' || c == '"' || c == '`' {
-				quote = c
-			}
+		}
+		// A space survives only between two bytes that would otherwise run
+		// together into one token, e.g. the name and the type in "a String".
+		if space && sb.Len() > 0 && isTypeWordByte(c) && isTypeWordByte(sb.String()[sb.Len()-1]) {
+			sb.WriteByte(' ')
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
 		}
 		space = false
 		sb.WriteByte(c)
 	}
 	return sb.String()
+}
+
+func isTypeSpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\f', '\v':
+		return true
+	}
+	return false
+}
+
+// isTypeWordByte reports whether c can be part of an identifier-like token. Quotes,
+// brackets, commas and "=" are delimiters: whitespace next to them is optional.
+func isTypeWordByte(c byte) bool {
+	switch c {
+	case '(', ')', ',', '=', '\'', '"', '`':
+		return false
+	}
+	return !isTypeSpace(c)
 }
 
 func (t Type) params() string {
