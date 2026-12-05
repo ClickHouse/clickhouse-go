@@ -160,7 +160,7 @@ func (t Type) Column(name string, sc *ServerContext) (Interface, error) {
 		return (&Dynamic{name: name}).parse(t, sc)
 	case strings.HasPrefix(string(t), "JSON"):
 		return (&JSON{name: name}).parse(t, sc)
-	case strings.HasPrefix(string(t), "Decimal("):
+	case strings.HasPrefix(string(t), "Decimal"):
 		return (&Decimal{name: name}).parse(t)
 	case strings.HasPrefix(strType, "Nested("):
 		return (&Nested{name: name}).parse(t, sc)
