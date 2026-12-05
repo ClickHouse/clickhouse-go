@@ -313,7 +313,7 @@ func (col *Map) row(n int) reflect.Value {
 			// https://github.com/ClickHouse/clickhouse-go/issues/1515
 			mapReflectValue = reflect.New(value.Type().Elem()).Elem()
 		} else {
-			mapReflectValue = reflect.ValueOf(mapValue)
+			mapReflectValue = mapElemValue(reflect.ValueOf(mapValue), value.Type().Elem())
 		}
 
 		value.SetMapIndex(
@@ -322,6 +322,20 @@ func (col *Map) row(n int) reflect.Value {
 		)
 	}
 	return value
+}
+
+// mapElemValue adapts a value returned by the value column's Row to the element type of the
+// map, which is the ScanType of that column. The JSON column returns a *chcol.JSON for the
+// object serialization while its ScanType is chcol.JSON, so SetMapIndex would panic on the
+// mismatch.
+func mapElemValue(v reflect.Value, elem reflect.Type) reflect.Value {
+	if v.Type().AssignableTo(elem) {
+		return v
+	}
+	if v.Kind() == reflect.Pointer && !v.IsNil() && v.Elem().Type().AssignableTo(elem) {
+		return v.Elem()
+	}
+	return v
 }
 
 func (col *Map) orderedRow(n int) ([]any, []any) {
