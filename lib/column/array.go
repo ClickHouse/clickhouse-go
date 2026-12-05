@@ -57,9 +57,10 @@ parse:
 			return nil, err
 		}
 		// The parser rewrites Time(P)/DateTime(P) aliases to the 64-bit names
-		// the server reports; substitute that name here. Any other wrapper
-		// (geometry, Nested, ...) keeps the name the caller supplied.
-		if alias, ok := aliasWithPrecision(inner); ok && alias != inner {
+		// the server reports; substitute that name here, including inside
+		// wrappers such as Nullable(...). Any other wrapper (geometry, Nested,
+		// ...) keeps the name the caller supplied.
+		if alias, ok := aliasWithPrecisionDeep(inner); ok && alias != inner {
 			col.chType = Type(strings.Repeat("Array(", col.depth) + string(alias) + strings.Repeat(")", col.depth))
 		}
 		offsetScanTypes := make([]reflect.Type, 0, col.depth)

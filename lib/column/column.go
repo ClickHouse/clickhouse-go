@@ -51,12 +51,52 @@ func aliasWithPrecision(t Type) (Type, bool) {
 		if tz == "" {
 			return Type(base), true
 		}
-		return Type(base+"("+tz+")"), true
+		return Type(base + "(" + tz + ")"), true
 	}
 	if tz == "" {
 		return Type(base + "64(" + strconv.FormatInt(p, 10) + ")"), true
 	}
 	return Type(base + "64(" + strconv.FormatInt(p, 10) + ", " + tz + ")"), true
+}
+
+// aliasWithPrecisionDeep applies aliasWithPrecision to t and, for the wrappers
+// whose parameters are type names, to those parameters as well. It lets
+// Array(...) report e.g. Array(Nullable(Time(1))) as Array(Nullable(Time64(1))).
+// Wrappers that parse to their own column and keep the supplied name (geometry,
+// Nested, Tuple, Variant, ...) are returned unchanged.
+func aliasWithPrecisionDeep(t Type) (Type, bool) {
+	if alias, ok := aliasWithPrecision(t); ok {
+		return alias, true
+	}
+	open := strings.IndexByte(string(t), '(')
+	if open <= 0 || !strings.HasSuffix(string(t), ")") {
+		return t, false
+	}
+	name, params := string(t[:open]), string(t[open+1:len(t)-1])
+	switch name {
+	case "Nullable", "LowCardinality", "Array":
+		if inner, ok := aliasWithPrecisionDeep(Type(params)); ok {
+			return Type(name + "(" + string(inner) + ")"), true
+		}
+	case "SimpleAggregateFunction":
+		// The first parameter is the aggregate function name, not a type.
+		if idx := indexTopLevelComma(params); idx >= 0 {
+			fn, typ := params[:idx], strings.TrimSpace(params[idx+1:])
+			if inner, ok := aliasWithPrecisionDeep(Type(typ)); ok {
+				return Type(name + "(" + fn + ", " + string(inner) + ")"), true
+			}
+		}
+	case "Map":
+		if idx := indexTopLevelComma(params); idx >= 0 {
+			key, value := strings.TrimSpace(params[:idx]), strings.TrimSpace(params[idx+1:])
+			k, kok := aliasWithPrecisionDeep(Type(key))
+			v, vok := aliasWithPrecisionDeep(Type(value))
+			if kok || vok {
+				return Type(name + "(" + string(k) + ", " + string(v) + ")"), true
+			}
+		}
+	}
+	return t, false
 }
 
 func indexTopLevelComma(s string) int {
