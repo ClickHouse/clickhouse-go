@@ -52,8 +52,16 @@ parse:
 		}
 	}
 	if col.depth != 0 {
-		if col.values, err = Type(typeStr).Column(col.name, sc); err != nil {
+		inner := Type(typeStr)
+		if col.values, err = inner.Column(col.name, sc); err != nil {
 			return nil, err
+		}
+		// The parser rewrites Time(P)/DateTime(P) aliases to the 64-bit names
+		// the server reports; substitute that name here, including inside
+		// wrappers such as Nullable(...). Any other wrapper (geometry, Nested,
+		// ...) keeps the name the caller supplied.
+		if alias, ok := aliasWithPrecisionDeep(inner); ok && alias != inner {
+			col.chType = Type(strings.Repeat("Array(", col.depth) + string(alias) + strings.Repeat(")", col.depth))
 		}
 		offsetScanTypes := make([]reflect.Type, 0, col.depth)
 		col.offsets, col.scanType = make([]*offset, 0, col.depth), col.values.ScanType()
