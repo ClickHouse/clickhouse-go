@@ -450,9 +450,24 @@ func callValuerValue(vr std_driver.Valuer) (std_driver.Value, error) {
 // Value() result (issue #2221), everything else is unchanged. callValuerValue
 // turns a typed nil pointer Valuer into nil, which formatValueAt renders as
 // NULL nested inside the array.
+//
+// A non-nil []byte result is converted to string so it renders as a quoted
+// string, mirroring the top-level Valuer path (driver.Value convention for
+// String, issue #1942). Left as []byte it would fall into formatValueAt's
+// nested []uint8 branch and render as an Array(UInt8) literal. Limitation:
+// the element path has no access to the target column type, so bytes
+// returned for a genuine Array(UInt8) element column are quoted too — the
+// same rule the top-level path applies. A nil []byte stays nil (SQL NULL).
 func valuerElement(v any) (any, error) {
 	if fn, ok := v.(std_driver.Valuer); ok {
-		return callValuerValue(fn)
+		val, err := callValuerValue(fn)
+		if err != nil {
+			return nil, err
+		}
+		if b, ok := val.([]byte); ok && b != nil {
+			return string(b), nil
+		}
+		return val, nil
 	}
 	return v, nil
 }

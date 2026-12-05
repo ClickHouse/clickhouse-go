@@ -19,6 +19,11 @@ type failingValuer struct{}
 
 func (failingValuer) Value() (std_driver.Value, error) { return nil, errValuerValue }
 
+// bytesValuer implements driver.Valuer and returns a []byte result.
+type bytesValuer []byte
+
+func (b bytesValuer) Value() (std_driver.Value, error) { return []byte(b), nil }
+
 // Issue #2221: a driver.Valuer sent as a {name:Type} query parameter must
 // bind by the result of Value(), not the fmt.Sprint of the struct.
 func TestValuerQueryParameter(t *testing.T) {
@@ -36,6 +41,11 @@ func TestValuerQueryParameter(t *testing.T) {
 			return &v
 		}(), "alice"},
 		{"typed nil pointer Valuer", (*sql.NullString)(nil), `\N`},
+		// A []byte Value() result is the driver.Value convention for a
+		// string (issue #1942); top-level String parameters are sent raw,
+		// so it binds as the raw bytes, not as a typed nil/struct string.
+		{"top-level Valuer returning []byte", bytesValuer("hello"), `hello`},
+		{"top-level Valuer returning binary []byte", bytesValuer{1, 2}, "\x01\x02"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,6 +81,19 @@ func TestValuerQueryParameter(t *testing.T) {
 				[]any{sql.NullInt64{Int64: 42, Valid: true}, nil}, `[42, NULL]`},
 			{"[]any with typed nil pointer Valuer", "SELECT {p:Array(Nullable(String))}",
 				[]any{(*sql.NullString)(nil)}, `[NULL]`},
+			// A []byte Value() result must render as a string, per the
+			// top-level rule, not as an Array(UInt8) literal (issue #2223
+			// review finding).
+			{"[]sql.NullString", "SELECT {p:Array(String)}",
+				[]sql.NullString{{String: "hello", Valid: true}}, `['hello']`},
+			{"Valuer element returning []byte", "SELECT {p:Array(String)}",
+				[]any{bytesValuer("hello")}, `['hello']`},
+			{"Valuer element returning binary []byte", "SELECT {p:Array(String)}",
+				[]any{bytesValuer{1, 2}}, "['\x01\x02']"},
+			// Negative check: a plain (non-Valuer) []byte element is still
+			// Array(UInt8) data and keeps its literal rendering.
+			{"plain []byte element stays Array(UInt8)", "SELECT {p:Array(Array(UInt8))}",
+				[][]byte{{1, 2}}, `[[1, 2]]`},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
