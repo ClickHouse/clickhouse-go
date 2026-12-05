@@ -29,16 +29,23 @@ func (t Type) params() string {
 // DateTime64(P[, 'tz']), with P = 0 they are the plain types. See
 // src/DataTypes/registerDataTypeDateTime.cpp in the ClickHouse server.
 func aliasWithPrecision(t Type) (Type, bool) {
+	strType := string(t)
 	var base string
-	switch strType := string(t); {
+	switch {
 	case strings.HasPrefix(strType, "Time("):
 		base = "Time"
-	case strings.HasPrefix(strType, "DateTime(") && !strings.HasPrefix(strType, "DateTime64"):
+	case strings.HasPrefix(strType, "DateTime("):
 		base = "DateTime"
 	default:
 		return t, false
 	}
-	params := t.params()
+	// The whole string must be exactly Time(...)/DateTime(...): text after the
+	// closing parenthesis means this is not the alias alone, and rewriting it
+	// would drop the trailing part.
+	name, params, ok := splitTypeArgs(t)
+	if !ok || name != base {
+		return t, false
+	}
 	precision, tz := params, ""
 	if comma := strings.IndexByte(params, ','); comma >= 0 {
 		precision, tz = params[:comma], strings.TrimSpace(params[comma+1:])
@@ -68,11 +75,13 @@ func aliasWithPrecisionDeep(t Type) (Type, bool) {
 	if alias, ok := aliasWithPrecision(t); ok {
 		return alias, true
 	}
-	open := strings.IndexByte(string(t), '(')
-	if open <= 0 || !strings.HasSuffix(string(t), ")") {
+	// Only descend into a complete `name(args)` type: the parenthesis opened
+	// after name must close at the final character, so sibling arguments are
+	// never sliced off by a rewrite.
+	name, params, ok := splitTypeArgs(t)
+	if !ok {
 		return t, false
 	}
-	name, params := string(t[:open]), string(t[open+1:len(t)-1])
 	switch name {
 	case "Nullable", "LowCardinality", "Array":
 		if inner, ok := aliasWithPrecisionDeep(Type(params)); ok {
@@ -97,6 +106,30 @@ func aliasWithPrecisionDeep(t Type) (Type, bool) {
 		}
 	}
 	return t, false
+}
+
+// splitTypeArgs splits a complete `name(args)` type name: the parenthesis
+// opened after name must close at the final character, so strings with
+// trailing text or unbalanced parens are not treated as type names.
+func splitTypeArgs(t Type) (name, params string, ok bool) {
+	s := string(t)
+	open := strings.IndexByte(s, '(')
+	if open <= 0 || s[len(s)-1] != ')' {
+		return "", "", false
+	}
+	depth := 0
+	for i := open; i < len(s); i++ {
+		switch s[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return s[:open], s[open+1 : len(s)-1], i == len(s)-1
+			}
+		}
+	}
+	return "", "", false
 }
 
 func indexTopLevelComma(s string) int {

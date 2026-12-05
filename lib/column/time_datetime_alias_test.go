@@ -49,6 +49,34 @@ func TestTimeDateTimePrecisionAliasTimezone(t *testing.T) {
 	assert.Equal(t, "UTC", dt.col.Location.String())
 }
 
+// The rewrite only applies to a complete Time(...)/DateTime(...) type name;
+// strings with trailing text or unbalanced parens are left alone so sibling
+// arguments are never dropped (see #2224 review).
+func TestAliasRewriteCompleteTypeNameOnly(t *testing.T) {
+	for _, s := range []string{
+		"Time(1) String",
+		"Time(1), UInt8",
+		"DateTime(3, 'UTC') tail",
+		"Time(1",
+	} {
+		t.Run(s, func(t *testing.T) {
+			alias, _ := aliasWithPrecision(Type(s))
+			assert.Equal(t, Type(s), alias)
+		})
+	}
+}
+
+func TestSplitTypeArgs(t *testing.T) {
+	name, params, ok := splitTypeArgs("SimpleAggregateFunction(anyLast, Time(1))")
+	assert.True(t, ok)
+	assert.Equal(t, "SimpleAggregateFunction", name)
+	assert.Equal(t, "anyLast, Time(1)", params)
+	_, _, ok = splitTypeArgs("Nullable(Time(1)), UInt8")
+	assert.False(t, ok)
+	_, _, ok = splitTypeArgs("Time(1")
+	assert.False(t, ok)
+}
+
 // Only the alias-rewritten names are substituted inside Array; geometry and
 // Nested arrays keep the name the caller supplied (see #2224 review).
 func TestArrayTypeKeepsStoredName(t *testing.T) {
@@ -63,6 +91,8 @@ func TestArrayTypeKeepsStoredName(t *testing.T) {
 		{"Array(LowCardinality(Nullable(DateTime(3, 'UTC'))))", "Array(LowCardinality(Nullable(DateTime64(3, 'UTC'))))"},
 		{"Array(SimpleAggregateFunction(sum, Time(1)))", "Array(SimpleAggregateFunction(sum, Time64(1)))"},
 		{"Array(Map(Time(1), UInt8))", "Array(Map(Time64(1), UInt8))"},
+		{"Array(SimpleAggregateFunction(anyLast, Map(Time(1), UInt8)))", "Array(SimpleAggregateFunction(anyLast, Map(Time64(1), UInt8)))"},
+		{"Array(SimpleAggregateFunction(anyLast, String))", "Array(SimpleAggregateFunction(anyLast, String))"},
 		{"Array(Nullable(String))", "Array(Nullable(String))"},
 		{"Array(Ring)", "Array(Ring)"},
 		{"Array(Polygon)", "Array(Polygon)"},
