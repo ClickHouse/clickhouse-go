@@ -1016,6 +1016,14 @@ INSERT INTO ` + "`_test_1345# $.ДБ`.`2. Таблица №2`" + ` (col1, col2)
 			expectedColumns:         []string{"col1", "my_weird,col2", "col3"},
 			expectedError:           false,
 		},
+		{
+			name:                    "Insert with escapes in quoted column names",
+			query:                   "INSERT INTO my_table (`a``b`, `a\\`b`, `a\\\\b`, `a\\tb`, \"c\"\"d\", \"e\\\"f\", `x`.`y`, `p\\`,q`) VALUES (1, 2, 3, 4, 5, 6, 7, 8)",
+			expectedNormalizedQuery: "INSERT INTO my_table (`a``b`, `a\\`b`, `a\\\\b`, `a\\tb`, \"c\"\"d\", \"e\\\"f\", `x`.`y`, `p\\`,q`) FORMAT Native",
+			expectedTableName:       "my_table",
+			expectedColumns:         []string{"a`b", "a`b", "a\\b", "a\tb", "c\"d", "e\"f", "x.y", "p`,q"},
+			expectedError:           false,
+		},
 	}
 
 	for _, tc := range testCases {
