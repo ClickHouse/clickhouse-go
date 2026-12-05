@@ -80,7 +80,9 @@ func splitColumnsRespectingQuotes(columnsStr string) []string {
 // decodeColumnName removes the quotes around the parts of a column name and decodes
 // the escapes inside them: a doubled quote character and the backslash escapes of
 // ClickHouse string literals (\\, \', \", \`, \b, \f, \r, \n, \t, \0, \a, \v, \xHH).
-// Any other escaped byte stands for itself. A name without quotes is returned as is,
+// \e is ESC (0x1b) and \N is removed; any other escape keeps its backslash, as the
+// server does (the \e and \N behaviour is taken from the review finding on #2236,
+// not verified against the ClickHouse source). A name without quotes is returned as is,
 // and a compound name such as `a`.`b` becomes a.b.
 // See https://clickhouse.com/docs/en/sql-reference/syntax#identifiers
 func decodeColumnName(col string) string {
@@ -120,6 +122,11 @@ func decodeColumnName(col string) string {
 				out.WriteByte('\t')
 			case '0':
 				out.WriteByte(0)
+			case '\\', '\'', '"', '`':
+				out.WriteByte(e)
+			case 'e':
+				out.WriteByte(0x1b)
+			case 'N':
 			case 'a':
 				out.WriteByte('\a')
 			case 'v':
@@ -132,8 +139,9 @@ func decodeColumnName(col string) string {
 						continue
 					}
 				}
-				out.WriteByte(e)
+				out.WriteString(`\x`)
 			default:
+				out.WriteByte('\\')
 				out.WriteByte(e)
 			}
 		default:
