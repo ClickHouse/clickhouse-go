@@ -737,3 +737,12 @@ func TestJSONAppendRejectsNonSlice(t *testing.T) {
 		})
 	}
 }
+
+// TestJSONParseTypedPathNamedLikeSkip checks that a typed path whose name
+// starts with SKIP is a typed path, not a SKIP clause.
+func TestJSONParseTypedPathNamedLikeSkip(t *testing.T) {
+	col, err := (&JSON{name: "test"}).parse("JSON(SKIPPED UInt32, SKIP a.b, SKIP REGEXP 'c.*', SKIP_REGEXPS String)", &ServerContext{})
+	require.NoError(t, err)
+	require.Equal(t, []string{"SKIPPED", "SKIP_REGEXPS"}, col.typedPaths)
+	require.Equal(t, []string{"a.b", "c.*"}, col.skipPaths)
+}
