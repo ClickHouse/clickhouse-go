@@ -811,15 +811,23 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 	case reflect.Map: // map
 		entries := make([]mapEntry, 0, v.Len())
 		for _, key := range v.MapKeys() {
-			name, err := formatValueAt(tz, scale, key.Interface(), mode, true)
+			k, err := valuerElement(key.Interface())
 			if err != nil {
 				return "", err
 			}
-			val, err := formatValueAt(tz, scale, v.MapIndex(key).Interface(), mode, true)
+			name, err := formatValueAt(tz, scale, k, mode, true)
 			if err != nil {
 				return "", err
 			}
-			entries = append(entries, mapEntry{name, val})
+			val, err := valuerElement(v.MapIndex(key).Interface())
+			if err != nil {
+				return "", err
+			}
+			sval, err := formatValueAt(tz, scale, val, mode, true)
+			if err != nil {
+				return "", err
+			}
+			entries = append(entries, mapEntry{name, sval})
 		}
 		return formatMap(entries, mode), nil
 	case reflect.Float32:

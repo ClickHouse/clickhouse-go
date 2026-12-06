@@ -113,4 +113,51 @@ func TestValuerQueryParameter(t *testing.T) {
 			assert.Equal(t, errValuerValue, err)
 		})
 	}()
+
+	// Issue #2223 gap: map keys and values are also unwrapped. Without this a
+	// Valuer map value falls through to fmt.Sprint of the struct
+	// ("{alice true}").
+	func() {
+		opts := &QueryOptions{}
+		_, err := bindQueryOrAppendParameters(true, opts, "SELECT {p:Map(String, Nullable(String))}", time.UTC,
+			driver.NamedValue{Name: "p", Value: map[string]sql.NullString{
+				"a": {String: "alice", Valid: true},
+				"b": {},
+			}})
+		require.NoError(t, err)
+		// Go map iteration order is random; formatMap keeps that order.
+		assert.Contains(t, []string{"{'a':'alice','b':NULL}", "{'b':NULL,'a':'alice'}"}, opts.parameters["p"])
+
+		cases := []struct {
+			name  string
+			query string
+			value any
+			want  string
+		}{
+			{"Valuer map value returning []byte", "SELECT {p:Map(String, String)}",
+				map[string]bytesValuer{"k": bytesValuer("x")}, "{'k':'x'}"},
+			// Non-Valuer map behaviour is unchanged.
+			{"plain map unchanged", "SELECT {p:Map(String, String)}",
+				map[string]string{"k": "v"}, "{'k':'v'}"},
+			{"plain []byte map value unchanged", "SELECT {p:Map(String, Array(UInt8))}",
+				map[string][]byte{"k": {1, 2}}, "{'k':[1, 2]}"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := &QueryOptions{}
+				_, err := bindQueryOrAppendParameters(true, opts, tc.query, time.UTC,
+					driver.NamedValue{Name: "p", Value: tc.value})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, opts.parameters["p"])
+			})
+		}
+
+		t.Run("map value Value error surfaces", func(t *testing.T) {
+			opts := &QueryOptions{}
+			_, err := bindQueryOrAppendParameters(true, opts, "SELECT {p:Map(String, Nullable(String))}", time.UTC,
+				driver.NamedValue{Name: "p", Value: map[string]any{"k": failingValuer{}}})
+			require.Error(t, err)
+			assert.Equal(t, errValuerValue, err)
+		})
+	}()
 }
