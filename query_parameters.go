@@ -1,6 +1,7 @@
 package clickhouse
 
 import (
+	std_driver "database/sql/driver"
 	"errors"
 	"fmt"
 	"reflect"
@@ -57,6 +58,19 @@ func bindQueryOrAppendParameters(paramsProtocolSupport bool, options *QueryOptio
 		for _, a := range args {
 			switch p := a.(type) {
 			case driver.NamedValue:
+				// A driver.Valuer binds by the result of Value(), as with
+				// client-side binding and database/sql. Without this a Valuer
+				// struct such as sql.NullString falls through to the
+				// fmt.Sprint fallback and is sent as "{alice true}" (issue #2221).
+				// callValuerValue turns a typed nil pointer into nil, which the
+				// isNilParamValue check below then sends as SQL NULL.
+				if fn, ok := p.Value.(std_driver.Valuer); ok {
+					val, err := callValuerValue(fn)
+					if err != nil {
+						return "", err
+					}
+					p.Value = val
+				}
 				// A nil at the top level means SQL NULL, whose whole-text
 				// marker is `\N`. The `NULL` keyword formatValue emits only
 				// works nested inside arrays, maps, and tuples — at the top

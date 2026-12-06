@@ -446,6 +446,32 @@ func callValuerValue(vr std_driver.Valuer) (std_driver.Value, error) {
 	return vr.Value()
 }
 
+// valuerElement unwraps one array/map element: a driver.Valuer binds by its
+// Value() result (issue #2221), everything else is unchanged. callValuerValue
+// turns a typed nil pointer Valuer into nil, which formatValueAt renders as
+// NULL nested inside the array.
+//
+// A non-nil []byte result is converted to string so it renders as a quoted
+// string, mirroring the top-level Valuer path (driver.Value convention for
+// String, issue #1942). Left as []byte it would fall into formatValueAt's
+// nested []uint8 branch and render as an Array(UInt8) literal. Limitation:
+// the element path has no access to the target column type, so bytes
+// returned for a genuine Array(UInt8) element column are quoted too — the
+// same rule the top-level path applies. A nil []byte stays nil (SQL NULL).
+func valuerElement(v any) (any, error) {
+	if fn, ok := v.(std_driver.Valuer); ok {
+		val, err := callValuerValue(fn)
+		if err != nil {
+			return nil, err
+		}
+		if b, ok := val.([]byte); ok && b != nil {
+			return string(b), nil
+		}
+		return val, nil
+	}
+	return v, nil
+}
+
 func bindNamed(tz *time.Location, query string, args ...any) (_ string, err error) {
 	var (
 		lastMatchIndex = -1
@@ -769,7 +795,13 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 		}
 		values := make([]string, 0, v.Len())
 		for i := 0; i < v.Len(); i++ {
-			val, err := formatValueAt(tz, scale, v.Index(i).Interface(), mode, true)
+			// A driver.Valuer element binds by Value(), as top-level Valuer
+			// parameters do (issue #2221); a nil result formats as NULL.
+			elem, err := valuerElement(v.Index(i).Interface())
+			if err != nil {
+				return "", err
+			}
+			val, err := formatValueAt(tz, scale, elem, mode, true)
 			if err != nil {
 				return "", err
 			}
@@ -779,15 +811,23 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 	case reflect.Map: // map
 		entries := make([]mapEntry, 0, v.Len())
 		for _, key := range v.MapKeys() {
-			name, err := formatValueAt(tz, scale, key.Interface(), mode, true)
+			k, err := valuerElement(key.Interface())
 			if err != nil {
 				return "", err
 			}
-			val, err := formatValueAt(tz, scale, v.MapIndex(key).Interface(), mode, true)
+			name, err := formatValueAt(tz, scale, k, mode, true)
 			if err != nil {
 				return "", err
 			}
-			entries = append(entries, mapEntry{name, val})
+			val, err := valuerElement(v.MapIndex(key).Interface())
+			if err != nil {
+				return "", err
+			}
+			sval, err := formatValueAt(tz, scale, val, mode, true)
+			if err != nil {
+				return "", err
+			}
+			entries = append(entries, mapEntry{name, sval})
 		}
 		return formatMap(entries, mode), nil
 	case reflect.Float32:
@@ -1013,7 +1053,11 @@ func commonBigIntConvFunc(v reflect.Value) (string, bool) {
 func join[E any](tz *time.Location, scale TimeUnit, values []E, mode formatMode) (string, error) {
 	items := make([]string, len(values))
 	for i := range values {
-		val, err := formatValueAt(tz, scale, values[i], mode, true)
+		elem, err := valuerElement(values[i])
+		if err != nil {
+			return "", err
+		}
+		val, err := formatValueAt(tz, scale, elem, mode, true)
 		if err != nil {
 			return "", err
 		}
