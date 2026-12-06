@@ -41,6 +41,9 @@ func (col *DateTime64) Name() string {
 }
 
 func (col *DateTime64) parse(t Type, tz *time.Location) (_ Interface, err error) {
+	if t == "DateTime64" {
+		t = "DateTime64(3)"
+	}
 	col.chType = t
 	switch params := strings.Split(t.params(), ","); len(params) {
 	case 2:
