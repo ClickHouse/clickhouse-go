@@ -6,6 +6,8 @@ import (
 
 	"github.com/ClickHouse/ch-go/proto"
 	"github.com/stretchr/testify/require"
+
+	"github.com/ClickHouse/clickhouse-go/v2/lib/chcol"
 )
 
 func TestDateTime64DefaultPrecision(t *testing.T) {
@@ -51,4 +53,31 @@ func TestDateTime64DefaultPrecision(t *testing.T) {
 	scale, set := explicit.(*DateTime64).Precision()
 	require.True(t, set)
 	require.EqualValues(t, 6, scale)
+}
+
+func TestDateTime64BareTypeHints(t *testing.T) {
+	server := &ServerContext{Timezone: time.UTC, VersionMajor: 26}
+	input := time.Date(2026, 1, 2, 3, 4, 5, 79_000_000, time.UTC)
+
+	t.Run("variant", func(t *testing.T) {
+		col, err := Type("Variant(DateTime64, String)").Column("v", server)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow(chcol.NewVariantWithType(input, "DateTime64")))
+		variant := col.(*Variant)
+		require.Len(t, variant.discriminators, 1)
+		got := variant.columns[variant.discriminators[0]].Row(0, false)
+		require.Equal(t, input, got)
+	})
+
+	t.Run("dynamic", func(t *testing.T) {
+		col, err := Type("Dynamic").Column("v", server)
+		require.NoError(t, err)
+		dynamic := col.(*Dynamic)
+		for _, value := range []time.Time{input, input.Add(time.Millisecond)} {
+			require.NoError(t, dynamic.AppendRow(chcol.NewDynamicWithType(value, "DateTime64")))
+		}
+		require.Len(t, dynamic.columns, 1)
+		require.Equal(t, "DateTime64", string(dynamic.columns[0].Type()))
+		require.Equal(t, []int{0, 0}, dynamic.discriminators)
+	})
 }
