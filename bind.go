@@ -514,6 +514,43 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 	return string(buf), nil
 }
 
+// isRepeatedWallClock reports whether value falls in the second occurrence of
+// a repeated wall-clock interval (such as the fall-back hour of a DST change).
+// ClickHouse parses wall-clock strings to the earlier occurrence, so these
+// instants must be bound by epoch instead of wall-clock text.
+func isRepeatedWallClock(value time.Time) bool {
+	start, _ := value.ZoneBounds()
+	if start.IsZero() {
+		return false
+	}
+	_, curOffset := value.Zone()
+	_, prevOffset := start.Add(-time.Nanosecond).In(value.Location()).Zone()
+	if prevOffset <= curOffset {
+		return false
+	}
+	overlap := time.Duration(prevOffset-curOffset) * time.Second
+	return value.Sub(start) < overlap
+}
+
+func formatEpochSQL(scale TimeUnit, value time.Time, escapedTimezone string) string {
+	tzArg := ""
+	if escapedTimezone != "" {
+		tzArg = fmt.Sprintf(", '%s'", escapedTimezone)
+	}
+	switch scale {
+	case Seconds:
+		return fmt.Sprintf("toDateTime(%d%s)", value.Unix(), tzArg)
+	case MilliSeconds:
+		return fmt.Sprintf("fromUnixTimestamp64Milli(%d%s)", value.UnixMilli(), tzArg)
+	case MicroSeconds:
+		return fmt.Sprintf("fromUnixTimestamp64Micro(%d%s)", value.UnixMicro(), tzArg)
+	case NanoSeconds:
+		return fmt.Sprintf("fromUnixTimestamp64Nano(%d%s)", value.UnixNano(), tzArg)
+	default:
+		return fmt.Sprintf("toDateTime(%d%s)", value.Unix(), tzArg)
+	}
+}
+
 func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, error) {
 	locVal := value.Location().String()
 
@@ -536,6 +573,9 @@ func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, err
 			return fmt.Sprintf("toDateTime64('%d', 9)", value.UnixNano()), nil
 		}
 	case tz.String():
+		if isRepeatedWallClock(value) {
+			return formatEpochSQL(scale, value, ""), nil
+		}
 		if scale == Seconds {
 			return value.Format("toDateTime('2006-01-02 15:04:05')"), nil
 		}
@@ -548,6 +588,9 @@ func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, err
 		return "", fmt.Errorf("%w: %q", ErrInvalidTimezone, locVal)
 	}
 
+	if isRepeatedWallClock(value) {
+		return formatEpochSQL(scale, value, escapedTimezone), nil
+	}
 	if scale == Seconds {
 		return fmt.Sprintf("toDateTime('%s', '%s')", value.Format("2006-01-02 15:04:05"), escapedTimezone), nil
 	}
