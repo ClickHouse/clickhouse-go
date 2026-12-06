@@ -377,13 +377,14 @@ func (c *JSON) Append(v any) (nulls []uint8, err error) {
 		rowsBefore := c.rows
 		versionBefore := c.serializationVersion
 		var err error
-		if _, err = c.appendObject(v); err == nil {
-			return nil, nil
+		var nulls []uint8
+		if nulls, err = c.appendObject(v); err == nil {
+			return nulls, nil
 		}
 		if c.rows != rowsBefore || c.serializationVersion != versionBefore {
 			return nil, err
 		}
-		if _, err = c.appendString(v); err == nil {
+		if nulls, err = c.appendString(v); err == nil {
 			// appendString iterates element-by-element through appendRowString,
 			// which never calls reconcileMode. For an empty or all-null slice
 			// the version stays Unset; latch String here so WriteStatePrefix
@@ -391,7 +392,7 @@ func (c *JSON) Append(v any) (nulls []uint8, err error) {
 			if c.serializationVersion == JSONUnsetSerializationVersion {
 				c.serializationVersion = JSONStringSerializationVersion
 			}
-			return nil, nil
+			return nulls, nil
 		}
 
 		return nil, fmt.Errorf("unsupported type \"%s\" for JSON column, must use slice of string, []byte, struct, map, or *%s: %w", reflect.TypeOf(v).String(), scanTypeJSON.String(), err)
@@ -408,25 +409,33 @@ func (c *JSON) appendObject(v any) (nulls []uint8, err error) {
 			}
 		}
 
-		return nil, nil
+		return make([]uint8, len(vv)), nil
 	case []*chcol.JSON:
+		nulls = make([]uint8, len(vv))
 		for i, obj := range vv {
+			if obj == nil {
+				nulls[i] = 1
+			}
 			err := c.AppendRow(obj)
 			if err != nil {
 				return nil, fmt.Errorf("failed to AppendRow at index %d: %w", i, err)
 			}
 		}
 
-		return nil, nil
+		return nulls, nil
 	case []chcol.JSONSerializer:
+		nulls = make([]uint8, len(vv))
 		for i, obj := range vv {
+			if isNullishForJSON(obj) {
+				nulls[i] = 1
+			}
 			err := c.AppendRow(obj)
 			if err != nil {
 				return nil, fmt.Errorf("failed to AppendRow at index %d: %w", i, err)
 			}
 		}
 
-		return nil, nil
+		return nulls, nil
 	}
 
 	value := reflect.Indirect(reflect.ValueOf(v))
@@ -438,17 +447,40 @@ func (c *JSON) appendObject(v any) (nulls []uint8, err error) {
 			Hint: "value must be a slice",
 		}
 	}
+	// nulls is the per-row null mask Nullable(JSON).Append consumes: it needs
+	// one entry for every row appended, or the column ends up with no rows.
+	nulls = make([]uint8, value.Len())
 	for i := 0; i < value.Len(); i++ {
 		// Unwrap the reflect.Value to the underlying element before dispatch.
 		// Passing value.Index(i) directly would wrap a reflect.Value struct
 		// as the `any` argument, which hits structToJSON's struct path and
 		// produces an empty {} for every row — silent data loss.
-		if err := c.AppendRow(value.Index(i).Interface()); err != nil {
+		elem := value.Index(i).Interface()
+		if isNullObjectRow(elem) {
+			nulls[i] = 1
+		}
+		if err := c.AppendRow(elem); err != nil {
 			return nil, err
 		}
 	}
 
-	return nil, nil
+	return nulls, nil
+}
+
+// isNullObjectRow reports whether v is a null row for object serialization:
+// nil, a nil pointer or map, or a pointer to a nil interface.
+func isNullObjectRow(v any) bool {
+	if isNullishForJSON(v) {
+		return true
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		return rv.IsNil()
+	case reflect.Pointer:
+		return rv.Elem().Kind() == reflect.Interface && rv.Elem().IsNil()
+	}
+	return false
 }
 
 func (c *JSON) appendString(v any) (nulls []uint8, err error) {
