@@ -1082,13 +1082,24 @@ func (c *JSON) Decode(reader *proto.Reader, rows int) error {
 
 // splitWithDelimiters splits the string while considering backticks and parentheses
 // jsonPathFromTypeName returns the path a JSON type name declares. ClickHouse
-// reads a path written with quoted parts as one path: `a`.`b`, `a`.b and
-// a.`b` all name a.b, and a backtick inside a quoted part is written twice.
-// Typed, dynamic and skip entries are indexed by the path, so the name the
-// application writes has to be reduced to the same reading; otherwise the entry
-// keeps the inner backticks and no value ever matches it.
+// reads a path written with quoted parts as one path: `a`.`b`, `a`.b and a.`b`
+// all name a.b. Each part is unquoted and unescaped the way a Tuple element name
+// is (see tupleNameUnescape), so a path that carries an escape is indexed under
+// the name the server uses and not under the escape itself.
 func jsonPathFromTypeName(raw string) string {
+	parts := splitJSONPath(raw)
+	for i, part := range parts {
+		parts[i] = unquoteJSONPathPart(part)
+	}
+
+	return strings.Join(parts, ".")
+}
+
+// splitJSONPath splits a path on the dots that are outside a quoted part, so a
+// dot written inside backticks stays part of the same part.
+func splitJSONPath(raw string) []string {
 	var (
+		parts  []string
 		b      strings.Builder
 		quoted bool
 	)
@@ -1096,32 +1107,42 @@ func jsonPathFromTypeName(raw string) string {
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
 		case '\\':
-			// A backslash inside a quoted part escapes the next character: the server's
-			// lexer consumes both and neither of them ends the part.
-			if quoted && i+1 < len(raw) {
+			// A backslash takes the character after it, which keeps an escaped
+			// quote out of the quote tracking below.
+			b.WriteByte(raw[i])
+			if i+1 < len(raw) {
 				b.WriteByte(raw[i+1])
 				i++
-
-				continue
 			}
-
-			b.WriteByte(raw[i])
 		case '`':
-			// Inside a quoted part a doubled backtick stands for the backtick itself.
-			if quoted && i+1 < len(raw) && raw[i+1] == '`' {
-				b.WriteByte('`')
-				i++
+			quoted = !quoted
+			b.WriteByte(raw[i])
+		case '.':
+			if quoted {
+				b.WriteByte(raw[i])
 
 				continue
 			}
 
-			quoted = !quoted
+			parts = append(parts, b.String())
+			b.Reset()
 		default:
 			b.WriteByte(raw[i])
 		}
 	}
 
-	return b.String()
+	return append(parts, b.String())
+}
+
+// unquoteJSONPathPart drops the quoting backticks of one part and undoes the
+// escapes inside it: a doubled backtick and the backslash escapes the server
+// writes for the quote, for a backslash and for the control characters.
+func unquoteJSONPathPart(part string) string {
+	if len(part) >= 2 && part[0] == '`' && part[len(part)-1] == '`' {
+		part = strings.ReplaceAll(part[1:len(part)-1], "``", "`")
+	}
+
+	return tupleNameUnescape.Replace(part)
 }
 
 func splitWithDelimiters(s string) []string {
