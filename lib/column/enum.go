@@ -74,6 +74,9 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 	var indexFound bool
 	var valueFound bool
 	var valueIndex = 0
+	// the server requires that all members after the first one have the same
+	// form: either all 'name' = number, or all 'name'
+	var laterIndexed bool
 
 	for c := 0; c < len(src); c++ {
 		token := src[c]
@@ -136,6 +139,13 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 			// so if no index is provided, we increment the value index
 			if !indexFound {
 				valueIndex++
+			}
+
+			switch {
+			case len(indexes) == 1:
+				laterIndexed = indexFound
+			case len(indexes) > 1 && indexFound != laterIndexed:
+				return
 			}
 
 			// if the index is out of range, return

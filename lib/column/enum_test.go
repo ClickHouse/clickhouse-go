@@ -281,3 +281,37 @@ func createValidEnumsRange(min, max int) []int {
 	}
 	return resultRange
 }
+
+func TestEnumMemberFormsAfterTheFirst(t *testing.T) {
+	// the server requires that all members after the first one have the same
+	// form: either all 'name' = number, or all 'name'
+	invalid := []string{
+		"Enum8('a' = 1, 'b' = 3, 'c')",
+		"Enum8('a' = 1, 'b', 'c' = 5)",
+		"Enum8('a', 'b', 'c' = 5)",
+		"Enum16('a' = 1, 'b' = 3, 'c')",
+		"Nullable(Enum8('a' = 1, 'b' = 3, 'c'))",
+	}
+	for _, typ := range invalid {
+		t.Run(typ, func(t *testing.T) {
+			col, err := Type(typ).Column("x", nil)
+			assert.Error(t, err)
+			assert.Nil(t, col)
+		})
+	}
+
+	valid := map[string][]int{
+		"Enum8('a' = 5, 'b', 'c')":     {5, 6, 7},
+		"Enum8('a', 'b' = 5, 'c' = 7)": {1, 5, 7},
+		"Enum8('a' = 1, 'b')":          {1, 2},
+		"Enum8('a', 'b', 'c')":         {1, 2, 3},
+		"Enum16('a' = 1, 'b' = 3)":     {1, 3},
+	}
+	for typ, wantIndexes := range valid {
+		t.Run(typ, func(t *testing.T) {
+			_, _, indexes, ok := extractEnumNamedValues(Type(typ))
+			assert.True(t, ok)
+			assert.Equal(t, wantIndexes, indexes)
+		})
+	}
+}
