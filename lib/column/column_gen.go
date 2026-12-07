@@ -410,7 +410,16 @@ func (col *BFloat16) AppendRow(v any) error {
 			return col.AppendRow(val)
 		}
 
-		if rv := reflect.ValueOf(v); rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
+		rv := reflect.ValueOf(v)
+		if integerConversionOverflows(rv, col.ScanType()) {
+			return &ColumnConverterError{
+				Op:   "AppendRow",
+				To:   "BFloat16",
+				From: fmt.Sprintf("%T", v),
+				Hint: fmt.Sprintf("value %v is out of range for BFloat16 (integer overflow)", v),
+			}
+		}
+		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
 			col.col.Append(rv.Convert(col.ScanType()).Interface().(float32))
 		} else {
 			return &ColumnConverterError{
@@ -551,7 +560,16 @@ func (col *Float32) AppendRow(v any) error {
 			return col.AppendRow(val)
 		}
 
-		if rv := reflect.ValueOf(v); rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
+		rv := reflect.ValueOf(v)
+		if integerConversionOverflows(rv, col.ScanType()) {
+			return &ColumnConverterError{
+				Op:   "AppendRow",
+				To:   "Float32",
+				From: fmt.Sprintf("%T", v),
+				Hint: fmt.Sprintf("value %v is out of range for Float32 (integer overflow)", v),
+			}
+		}
+		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
 			col.col.Append(rv.Convert(col.ScanType()).Interface().(float32))
 		} else {
 			return &ColumnConverterError{
@@ -721,7 +739,16 @@ func (col *Float64) AppendRow(v any) error {
 			return col.AppendRow(val)
 		}
 
-		if rv := reflect.ValueOf(v); rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
+		rv := reflect.ValueOf(v)
+		if integerConversionOverflows(rv, col.ScanType()) {
+			return &ColumnConverterError{
+				Op:   "AppendRow",
+				To:   "Float64",
+				From: fmt.Sprintf("%T", v),
+				Hint: fmt.Sprintf("value %v is out of range for Float64 (integer overflow)", v),
+			}
+		}
+		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
 			col.col.Append(rv.Convert(col.ScanType()).Interface().(float64))
 		} else {
 			return &ColumnConverterError{
@@ -907,7 +934,7 @@ func (col *Int8) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "Int8",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for Int8 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
@@ -1086,7 +1113,7 @@ func (col *Int16) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "Int16",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for Int16 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
@@ -1265,7 +1292,7 @@ func (col *Int32) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "Int32",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for Int32 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
@@ -1450,7 +1477,7 @@ func (col *Int64) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "Int64",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for Int64 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
@@ -1613,7 +1640,7 @@ func (col *UInt8) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "UInt8",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for UInt8 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
@@ -1763,7 +1790,7 @@ func (col *UInt16) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "UInt16",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for UInt16 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
@@ -1913,7 +1940,7 @@ func (col *UInt32) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "UInt32",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for UInt32 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
@@ -2063,7 +2090,7 @@ func (col *UInt64) AppendRow(v any) error {
 				Op:   "AppendRow",
 				To:   "UInt64",
 				From: fmt.Sprintf("%T", v),
-				Hint: "value overflows integer type",
+				Hint: fmt.Sprintf("value %v is out of range for UInt64 (integer overflow)", v),
 			}
 		}
 		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {

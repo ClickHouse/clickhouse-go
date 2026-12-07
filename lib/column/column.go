@@ -2,6 +2,7 @@ package column
 
 import (
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -55,6 +56,10 @@ func integerConversionOverflows(value reflect.Value, target reflect.Type) bool {
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 			limit := uint64(1) << (target.Bits() - 1)
 			return value.Uint() >= limit
+		case reflect.Float32, reflect.Float64:
+			converted := math.Trunc(value.Float())
+			limit := math.Ldexp(1, target.Bits()-1)
+			return math.IsNaN(converted) || math.IsInf(converted, 0) || converted < -limit || converted >= limit
 		}
 	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		switch value.Kind() {
@@ -63,6 +68,10 @@ func integerConversionOverflows(value reflect.Value, target reflect.Type) bool {
 			return n < 0 || reflect.Zero(target).OverflowUint(uint64(n))
 		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 			return reflect.Zero(target).OverflowUint(value.Uint())
+		case reflect.Float32, reflect.Float64:
+			converted := math.Trunc(value.Float())
+			limit := math.Ldexp(1, target.Bits())
+			return math.IsNaN(converted) || math.IsInf(converted, 0) || converted < 0 || converted >= limit
 		}
 	}
 	return false

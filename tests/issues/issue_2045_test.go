@@ -79,7 +79,7 @@ func TestIssue2045IntegerOverflow(t *testing.T) {
 func createIssue2045Table(t *testing.T, exec func(string) error) {
 	t.Helper()
 	require.NoError(t, exec("DROP TABLE IF EXISTS test_issue_2045"))
-	require.NoError(t, exec("CREATE TABLE test_issue_2045 (signed_value Int16, unsigned_value UInt8) ENGINE = Memory"))
+	require.NoError(t, exec("CREATE TABLE test_issue_2045 (signed_value Int16, unsigned_value UInt8) ENGINE = MergeTree ORDER BY tuple()"))
 	t.Cleanup(func() { assert.NoError(t, exec("DROP TABLE IF EXISTS test_issue_2045")) })
 }
 

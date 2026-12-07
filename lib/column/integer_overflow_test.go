@@ -1,6 +1,7 @@
 package column
 
 import (
+	"fmt"
 	"math"
 	"testing"
 
@@ -52,6 +53,55 @@ func TestIntegerArrayAppendRowRejectsOverflow(t *testing.T) {
 
 	err = col.AppendRow([]int64{128})
 	assert.ErrorContains(t, err, "overflow")
+}
+
+func TestIntegerAppendRowRejectsOutOfRangeFloats(t *testing.T) {
+	cases := []struct {
+		name  string
+		typ   Type
+		value any
+	}{
+		{name: "Int16 positive", typ: "Int16", value: float64(40000)},
+		{name: "Int16 negative", typ: "Int16", value: float32(-32769)},
+		{name: "UInt8 positive", typ: "UInt8", value: float64(256)},
+		{name: "UInt8 negative", typ: "UInt8", value: float64(-1)},
+		{name: "NaN", typ: "Int16", value: math.NaN()},
+		{name: "positive infinity", typ: "Int16", value: math.Inf(1)},
+		{name: "negative infinity", typ: "Int16", value: math.Inf(-1)},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			col, err := tc.typ.Column("value", nil)
+			require.NoError(t, err)
+
+			err = col.AppendRow(tc.value)
+			assert.ErrorContains(t, err, "out of range")
+			assert.ErrorContains(t, err, fmt.Sprintf("%v", tc.value))
+			assert.Zero(t, col.Rows(), "out-of-range values must not be appended")
+		})
+	}
+}
+
+func TestIntegerAppendRowPreservesFloatTruncation(t *testing.T) {
+	cases := []struct {
+		typ   Type
+		value any
+		want  any
+	}{
+		{typ: "Int8", value: float64(127.9), want: int8(127)},
+		{typ: "Int8", value: float64(-128.9), want: int8(-128)},
+		{typ: "UInt8", value: float64(-0.9), want: uint8(0)},
+	}
+
+	for _, tc := range cases {
+		t.Run(string(tc.typ), func(t *testing.T) {
+			col, err := tc.typ.Column("value", nil)
+			require.NoError(t, err)
+			require.NoError(t, col.AppendRow(tc.value))
+			assert.Equal(t, tc.want, col.Row(0, false))
+		})
+	}
 }
 
 func TestIntegerAppendRowAcceptsBoundaryValues(t *testing.T) {
