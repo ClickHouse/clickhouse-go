@@ -1095,6 +1095,17 @@ func jsonPathFromTypeName(raw string) string {
 
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
+		case '\\':
+			// A backslash inside a quoted part escapes the next character: the server's
+			// lexer consumes both and neither of them ends the part.
+			if quoted && i+1 < len(raw) {
+				b.WriteByte(raw[i+1])
+				i++
+
+				continue
+			}
+
+			b.WriteByte(raw[i])
 		case '`':
 			// Inside a quoted part a doubled backtick stands for the backtick itself.
 			if quoted && i+1 < len(raw) && raw[i+1] == '`' {
