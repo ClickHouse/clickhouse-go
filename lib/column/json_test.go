@@ -21,6 +21,20 @@ func newTestJSONColumn(t *testing.T) *JSON {
 	return col
 }
 
+func TestJSONScanTypedPathIntoAny(t *testing.T) {
+	col, err := Type("JSON(count UInt64)").Column("", &ServerContext{})
+	require.NoError(t, err)
+	require.NoError(t, col.AppendRow(map[string]uint64{"count": 13}))
+
+	var generic map[string]any
+	require.NoError(t, col.ScanRow(&generic, 0))
+	require.Equal(t, map[string]any{"count": uint64(13)}, generic)
+
+	var concrete map[string]uint64
+	require.NoError(t, col.ScanRow(&concrete, 0))
+	require.Equal(t, map[string]uint64{"count": 13}, concrete)
+}
+
 // TestJSONAppendRowNilConsistency verifies the contract for AppendRow(nil).
 // Key rules:
 //  1. A nil row carries no mode preference — it does NOT latch the column.

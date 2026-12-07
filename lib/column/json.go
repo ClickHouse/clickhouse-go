@@ -208,6 +208,15 @@ func (c *JSON) scanTypedPathToValue(path string, row int, value reflect.Value) e
 	}
 
 	col := c.typedColumns[colIndex]
+	if value.Kind() == reflect.Interface && value.NumMethod() == 0 {
+		if v := col.Row(row, false); v != nil {
+			value.Set(reflect.ValueOf(v))
+		} else {
+			value.SetZero()
+		}
+		return nil
+	}
+
 	err := col.ScanRow(value.Addr().Interface(), row)
 	if err != nil {
 		return fmt.Errorf("failed to scan %s column into typed path \"%s\": %w", col.Type(), path, err)
