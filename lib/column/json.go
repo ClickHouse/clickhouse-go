@@ -126,7 +126,7 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 
 		if strings.HasPrefix(typePart, "SKIP") {
 			path := strings.TrimPrefix(typePart, "SKIP")
-			path = strings.Trim(path, " `")
+			path = jsonPathFromTypeName(strings.TrimSpace(path))
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
 
@@ -138,7 +138,7 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
-		typedPath := strings.Trim(typedPathParts[0], "`")
+		typedPath := jsonPathFromTypeName(typedPathParts[0])
 		typeName := strings.TrimSpace(typedPathParts[1])
 
 		c.typedPaths = append(c.typedPaths, typedPath)
@@ -1081,6 +1081,38 @@ func (c *JSON) Decode(reader *proto.Reader, rows int) error {
 }
 
 // splitWithDelimiters splits the string while considering backticks and parentheses
+// jsonPathFromTypeName returns the path a JSON type name declares. ClickHouse
+// reads a path written with quoted parts as one path: `a`.`b`, `a`.b and
+// a.`b` all name a.b, and a backtick inside a quoted part is written twice.
+// Typed, dynamic and skip entries are indexed by the path, so the name the
+// application writes has to be reduced to the same reading; otherwise the entry
+// keeps the inner backticks and no value ever matches it.
+func jsonPathFromTypeName(raw string) string {
+	var (
+		b      strings.Builder
+		quoted bool
+	)
+
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '`':
+			// Inside a quoted part a doubled backtick stands for the backtick itself.
+			if quoted && i+1 < len(raw) && raw[i+1] == '`' {
+				b.WriteByte('`')
+				i++
+
+				continue
+			}
+
+			quoted = !quoted
+		default:
+			b.WriteByte(raw[i])
+		}
+	}
+
+	return b.String()
+}
+
 func splitWithDelimiters(s string) []string {
 	var parts []string
 	var currentPart strings.Builder
