@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/ClickHouse/clickhouse-go/v2/lib/chcol"
 )
 
 // A type name that the application writes may carry whitespace after "(" or before
@@ -36,4 +38,25 @@ func TestColumnTypeNameWithWhitespaceAroundParentheses(t *testing.T) {
 			require.Equal(t, expected.Type(), got.Type(), "name %q must give the canonical type", tc.name)
 		})
 	}
+}
+
+// A Dynamic column keys its inner columns by type name. A spaced type name must
+// resolve to the same key as the type it parses to, or each append adds a column
+// again and the dynamic type list grows duplicates.
+func TestDynamicColumnReusesAColumnForARepeatedSpacedTypeName(t *testing.T) {
+	sc := &ServerContext{}
+	col, err := Type("Dynamic").Column("d", sc)
+	require.NoError(t, err)
+
+	dynamic, ok := col.(*Dynamic)
+	require.True(t, ok)
+
+	for i := 0; i < 2; i++ {
+		value := chcol.NewDynamicWithType([]int8{1, 2}, "Array(Int8 )")
+		require.NoError(t, dynamic.AppendRow(&value), "append %d", i)
+	}
+
+	// The column holds the shared variant type first, then one column per type name.
+	require.Len(t, dynamic.columns, 2, "the repeated type name must reuse its column")
+	require.Equal(t, []int{1, 1}, dynamic.discriminators, "both rows must point at that column")
 }
