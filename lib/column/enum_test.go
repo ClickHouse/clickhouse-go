@@ -210,6 +210,34 @@ func TestExtractEnumNamedValues(t *testing.T) {
 				0:  "b",
 			},
 		},
+		{
+			name:         "Enum8 with a doubled separator",
+			chType:       "Enum8('a' = 1, 'b' == 3)",
+			expectedType: "Enum8",
+			expectedValues: map[int]string{
+				1: "a",
+				3: "b",
+			},
+		},
+		{
+			name:         "Enum16 with a doubled separator and no spaces",
+			chType:       "Enum16('a'==1,'b'==1000)",
+			expectedType: "Enum16",
+			expectedValues: map[int]string{
+				1:    "a",
+				1000: "b",
+			},
+		},
+		{
+			name:       "Enum8 with a triple separator",
+			chType:     "Enum8('a' === 1, 'b' = 3)",
+			isNotValid: true,
+		},
+		{
+			name:       "Enum8 with a separated double separator",
+			chType:     "Enum8('a' = = 1)",
+			isNotValid: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

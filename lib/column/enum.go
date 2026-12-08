@@ -111,15 +111,23 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 				return
 			}
 			indexStart := c + 1
-			// find the end of the index, it's either a comma or a closing bracket
-			for _, token := range src[indexStart:] {
-				if token == ',' || token == ')' {
-					break
-				}
-				c++
+			// The server reads "==" the same way as "=", so a second separator is not
+			// part of the number. It rejects "===" and "= =", so only an adjacent one
+			// is skipped.
+			if indexStart < len(src) && src[indexStart] == '=' {
+				indexStart++
 			}
+			for indexStart < len(src) && (src[indexStart] == ' ' || src[indexStart] == '\t') {
+				indexStart++
+			}
+			// find the end of the index, it's either a comma or a closing bracket
+			indexEnd := indexStart
+			for indexEnd < len(src) && src[indexEnd] != ',' && src[indexEnd] != ')' {
+				indexEnd++
+			}
+			c = indexEnd - 1
 
-			idx, err := strconv.Atoi(string(bytes.TrimSpace(src[indexStart : c+1])))
+			idx, err := strconv.Atoi(string(bytes.TrimSpace(src[indexStart:indexEnd])))
 			if err != nil {
 				return
 			}
