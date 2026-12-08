@@ -1,6 +1,7 @@
 package column
 
 import (
+	"math"
 	"reflect"
 	"testing"
 	"time"
@@ -9,6 +10,33 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestTimeAppendRange(t *testing.T) {
+	const (
+		minTime = math.MinInt32 * time.Second
+		maxTime = math.MaxInt32 * time.Second
+	)
+	for _, value := range []time.Duration{minTime - time.Second, maxTime + time.Second, 4294967301 * time.Second} {
+		var col Time
+		require.ErrorContains(t, col.AppendRow(value), "overflows Time")
+		require.ErrorContains(t, col.AppendRow(&value), "overflows Time")
+		_, err := col.Append([]time.Duration{time.Second, value})
+		require.ErrorContains(t, err, "overflows Time")
+		_, err = col.Append([]*time.Duration{nil, &value})
+		require.ErrorContains(t, err, "overflows Time")
+		require.Zero(t, col.Rows())
+	}
+
+	// Ignore fractional seconds even if rounding would exceed the wire range.
+	low, high := minTime-time.Second+1, maxTime+time.Second-1
+	var col Time
+	nulls, err := col.Append([]*time.Duration{&low, nil, &high})
+	require.NoError(t, err)
+	require.Equal(t, []uint8{0, 1, 0}, nulls)
+	require.Equal(t, minTime, col.Row(0, false))
+	require.Equal(t, time.Duration(0), col.Row(1, false))
+	require.Equal(t, maxTime, col.Row(2, false))
+}
 
 // TestTimeScanType verifies that Time type returns time.Duration from ScanType()
 func TestTimeScanType_issue1757(t *testing.T) {

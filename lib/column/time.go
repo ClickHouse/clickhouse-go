@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"time"
@@ -72,21 +73,26 @@ func (col *Time) ScanRow(dest any, row int) error {
 // It is used for columnar inserts. Insert multiple Go value for
 // single ClickHouse Time type.
 func (col *Time) Append(v any) (nulls []uint8, err error) {
+	// Commit the slice length only after every duration fits.
+	data := col.col
 	switch v := v.(type) {
 	case []time.Duration:
 		nulls = make([]uint8, len(v)) // default all zeros, meaning no null values
-		for i := range v {
-			col.col.Append(proto.IntoTime32(v[i]))
+		for _, value := range v {
+			if err := appendTime(&data, value); err != nil {
+				return nil, err
+			}
 		}
 	case []*time.Duration:
 		nulls = make([]uint8, len(v))
-		for i := range v {
-			switch {
-			case v[i] != nil:
-				col.col.Append(proto.IntoTime32(*v[i]))
-			default:
-				col.col.Append(proto.IntoTime32(time.Duration(0)))
+		for i, value := range v {
+			if value == nil {
+				data.Append(0)
 				nulls[i] = 1
+				continue
+			}
+			if err := appendTime(&data, *value); err != nil {
+				return nil, err
 			}
 		}
 	default:
@@ -108,7 +114,8 @@ func (col *Time) Append(v any) (nulls []uint8, err error) {
 			From: fmt.Sprintf("%T", v),
 		}
 	}
-	return
+	col.col = data
+	return nulls, nil
 }
 
 // AppendRow implements column.Interface.
@@ -117,14 +124,12 @@ func (col *Time) Append(v any) (nulls []uint8, err error) {
 func (col *Time) AppendRow(v any) error {
 	switch v := v.(type) {
 	case time.Duration:
-		col.col.Append(proto.IntoTime32(v))
+		return appendTime(&col.col, v)
 	case *time.Duration:
-		switch {
-		case v != nil:
-			col.col.Append(proto.IntoTime32(*v))
-		default:
-			col.col.Append(proto.IntoTime32(time.Duration(0)))
+		if v != nil {
+			return appendTime(&col.col, *v)
 		}
+		col.col.Append(0)
 	default:
 		if valuer, ok := v.(driver.Valuer); ok {
 			val, err := valuer.Value()
@@ -144,6 +149,15 @@ func (col *Time) AppendRow(v any) error {
 			From: fmt.Sprintf("%T", v),
 		}
 	}
+	return nil
+}
+
+func appendTime(col *proto.ColTime, value time.Duration) error {
+	seconds := int64(value / time.Second)
+	if seconds < math.MinInt32 || seconds > math.MaxInt32 {
+		return fmt.Errorf("value %s overflows Time: %d seconds outside Int32 range", value, seconds)
+	}
+	col.Append(proto.Time32(seconds))
 	return nil
 }
 
