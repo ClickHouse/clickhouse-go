@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/ClickHouse/ch-go/proto"
 
@@ -60,8 +61,10 @@ func (c *Variant) parse(t Type, sc *ServerContext) (_ *Variant, err error) {
 
 	// The server numbers Variant members by their type names in sorted order, whatever
 	// order the type text lists them in, so the discriminators must follow that order.
+	// The names are compared as the server writes them, so the spacing of the caller's
+	// type text does not change the order.
 	slices.SortStableFunc(columns, func(a, b Interface) int {
-		return cmp.Compare(string(a.Type()), string(b.Type()))
+		return cmp.Compare(variantSortKey(string(a.Type())), variantSortKey(string(b.Type())))
 	})
 
 	c.columnTypeIndex = make(map[string]uint8, len(columns))
@@ -326,4 +329,48 @@ func (c *Variant) Decode(reader *proto.Reader, rows int) error {
 	}
 
 	return nil
+}
+
+// variantSortKey spaces a type name the way the server writes it: one space after
+// each comma, none around parentheses, and one between the name and type of a tuple
+// element. Text inside quotes is kept as it is.
+func variantSortKey(t string) string {
+	var b strings.Builder
+	b.Grow(len(t))
+	var quote byte
+	pendingSpace := false
+	for i := 0; i < len(t); i++ {
+		ch := t[i]
+		if quote != 0 {
+			b.WriteByte(ch)
+			if ch == '\\' && i+1 < len(t) {
+				i++
+				b.WriteByte(t[i])
+			} else if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case ' ', '\t', '\n', '\r':
+			pendingSpace = true
+			continue
+		case '(', ')':
+			b.WriteByte(ch)
+		case ',':
+			b.WriteString(", ")
+		default:
+			if pendingSpace {
+				if s := b.String(); len(s) > 0 && s[len(s)-1] != '(' && s[len(s)-1] != ' ' {
+					b.WriteByte(' ')
+				}
+			}
+			if ch == '\'' || ch == '"' || ch == '`' {
+				quote = ch
+			}
+			b.WriteByte(ch)
+		}
+		pendingSpace = false
+	}
+	return b.String()
 }
