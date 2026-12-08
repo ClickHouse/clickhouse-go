@@ -23,6 +23,52 @@ func (t Type) params() string {
 	}
 }
 
+// trimTrailingComma drops a comma that ends the argument list of any type in
+// the name, at every nesting level and outside quoted strings. The server
+// accepts such a comma and drops it (ClickHouse/ClickHouse#59119), so the
+// parsers must not see it.
+func (t Type) trimTrailingComma() Type {
+	s := string(t)
+	out := make([]byte, 0, len(s))
+	var quote byte
+	var escaped bool
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			out = append(out, c)
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			out = append(out, c)
+			switch c {
+			case '\\':
+				escaped = true
+			case quote:
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+			out = append(out, c)
+		case ')':
+			j := len(out)
+			for j > 0 && (out[j-1] == ' ' || out[j-1] == '\t' || out[j-1] == '\n' || out[j-1] == '\r') {
+				j--
+			}
+			if j > 0 && out[j-1] == ',' {
+				j--
+			}
+			out = append(out[:j], ')')
+		default:
+			out = append(out, c)
+		}
+	}
+	return Type(string(out))
+}
+
 func indexTopLevelComma(s string) int {
 	var (
 		depth   int
