@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2/lib/column/orderedmap"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -156,6 +157,51 @@ func TestValuerQueryParameter(t *testing.T) {
 			opts := &QueryOptions{}
 			_, err := bindQueryOrAppendParameters(true, opts, "SELECT {p:Map(String, Nullable(String))}", time.UTC,
 				driver.NamedValue{Name: "p", Value: map[string]any{"k": failingValuer{}}})
+			require.Error(t, err)
+			assert.Equal(t, errValuerValue, err)
+		})
+	}()
+
+	// Issue #2223 review finding: ordered-map keys and values are also
+	// unwrapped. Without this a Valuer value inside a column.OrderedMap or
+	// column.IterableOrderedMap falls through to fmt.Sprint of the struct
+	// ("{alice true}").
+	func() {
+		om := NewOrderedMap()
+		om.Put("a", sql.NullString{String: "alice", Valid: true})
+		om.Put("b", sql.NullString{})
+		cases := []struct {
+			name  string
+			value any
+			want  string
+		}{
+			// NewOrderedMap iterates in insertion order.
+			{"column.OrderedMap with Valuer values", om, "{'a':'alice','b':NULL}"},
+			// orderedmap.Map iterates in key order.
+			{"column.IterableOrderedMap with Valuer values",
+				orderedmap.Collect(func(yield func(string, sql.NullString) bool) {
+					if !yield("a", sql.NullString{String: "alice", Valid: true}) {
+						return
+					}
+					yield("b", sql.NullString{})
+				}), "{'a':'alice','b':NULL}"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				opts := &QueryOptions{}
+				_, err := bindQueryOrAppendParameters(true, opts, "SELECT {p:Map(String, Nullable(String))}", time.UTC,
+					driver.NamedValue{Name: "p", Value: tc.value})
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, opts.parameters["p"])
+			})
+		}
+
+		t.Run("ordered-map value Value error surfaces", func(t *testing.T) {
+			om := NewOrderedMap()
+			om.Put("k", failingValuer{})
+			opts := &QueryOptions{}
+			_, err := bindQueryOrAppendParameters(true, opts, "SELECT {p:Map(String, Nullable(String))}", time.UTC,
+				driver.NamedValue{Name: "p", Value: om})
 			require.Error(t, err)
 			assert.Equal(t, errValuerValue, err)
 		})

@@ -754,16 +754,26 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 	case column.OrderedMap:
 		entries := make([]mapEntry, 0)
 		for key := range v.Keys() {
-			name, err := formatValueAt(tz, scale, key, mode, true)
+			// Ordered-map keys and values bind Valuer elements by Value(), as
+			// reflect.Map elements do (issue #2221).
+			k, err := valuerElement(key)
+			if err != nil {
+				return "", err
+			}
+			name, err := formatValueAt(tz, scale, k, mode, true)
 			if err != nil {
 				return "", err
 			}
 			value, _ := v.Get(key)
-			val, err := formatValueAt(tz, scale, value, mode, true)
+			val, err := valuerElement(value)
 			if err != nil {
 				return "", err
 			}
-			entries = append(entries, mapEntry{name, val})
+			sval, err := formatValueAt(tz, scale, val, mode, true)
+			if err != nil {
+				return "", err
+			}
+			entries = append(entries, mapEntry{name, sval})
 		}
 		return formatMap(entries, mode), nil
 	case column.IterableOrderedMap:
@@ -771,15 +781,23 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 		iter := v.Iterator()
 		for iter.Next() {
 			key, value := iter.Key(), iter.Value()
-			name, err := formatValueAt(tz, scale, key, mode, true)
+			k, err := valuerElement(key)
 			if err != nil {
 				return "", err
 			}
-			val, err := formatValueAt(tz, scale, value, mode, true)
+			name, err := formatValueAt(tz, scale, k, mode, true)
 			if err != nil {
 				return "", err
 			}
-			entries = append(entries, mapEntry{name, val})
+			val, err := valuerElement(value)
+			if err != nil {
+				return "", err
+			}
+			sval, err := formatValueAt(tz, scale, val, mode, true)
+			if err != nil {
+				return "", err
+			}
+			entries = append(entries, mapEntry{name, sval})
 		}
 		return formatMap(entries, mode), nil
 	}
