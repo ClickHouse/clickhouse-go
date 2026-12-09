@@ -17,9 +17,17 @@ import (
 func Test2201(t *testing.T) {
 	env, err := clickhouse_tests.GetTestEnvironment(testSet)
 	require.NoError(t, err)
-	opts := clickhouse_tests.ClientOptionsFromEnv(env, clickhouse_tests.TestClientDefaultSettings(env), false)
-	opts.MaxOpenConns = 1
-	opts.MaxIdleConns = 1
+	clickhouse_tests.TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
+		opts := clickhouse_tests.ClientOptionsFromEnv(env, clickhouse_tests.TestClientDefaultSettings(env), protocol == clickhouse.HTTP)
+		if protocol == clickhouse.Native {
+			opts.MaxOpenConns = 1
+			opts.MaxIdleConns = 1
+		}
+		test2201(t, opts)
+	})
+}
+
+func test2201(t *testing.T, opts clickhouse.Options) {
 	ctx := context.Background()
 
 	const (
@@ -43,7 +51,9 @@ func Test2201(t *testing.T) {
 		rows, err := conn.Query(ctx, insert)
 		if assert.NoError(t, err) {
 			t.Cleanup(func() { assert.NoError(t, rows.Close()) })
-			assert.Equal(t, 1, conn.Stats().Idle)
+			if opts.Protocol == clickhouse.Native {
+				assert.Equal(t, 1, conn.Stats().Idle)
+			}
 			assert.Empty(t, rows.Columns())
 			assert.Empty(t, rows.ColumnTypes())
 			assert.False(t, rows.HasData())
@@ -61,6 +71,9 @@ func Test2201(t *testing.T) {
 		assert.ErrorIs(t, conn.QueryRow(ctx, drop).Scan(&dest.X), sql.ErrNoRows)
 		assert.ErrorIs(t, conn.QueryRow(ctx, drop).ScanStruct(&dest), sql.ErrNoRows)
 
+		if opts.Protocol == clickhouse.HTTP {
+			return
+		}
 		for _, query := range []string{createTemp, insertTemp} {
 			rows, err := conn.Query(ctx, query)
 			require.NoError(t, err)
@@ -99,6 +112,9 @@ func Test2201(t *testing.T) {
 		assert.Equal(t, uint64(1), n)
 		assert.ErrorIs(t, db.QueryRowContext(ctx, drop).Scan(&n), sql.ErrNoRows)
 
+		if opts.Protocol == clickhouse.HTTP {
+			return
+		}
 		for _, query := range []string{createTemp, insertTemp} {
 			rows, err := db.QueryContext(ctx, query)
 			require.NoError(t, err)
