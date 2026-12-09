@@ -93,6 +93,10 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 		case bracketOpen && token == '\'' && !stringOpen:
 			foundName = foundName[:0]
 			stringOpen = true
+		// a doubled quote inside the string is one quote, as the server reads it
+		case token == '\'' && stringOpen && c+1 < len(src) && src[c+1] == '\'':
+			foundName = append(foundName, '\'')
+			c++
 		// close the string and capture the value
 		case token == '\'' && stringOpen:
 			stringOpen = false

@@ -58,6 +58,13 @@ func TestTupleParseElementNames(t *testing.T) {
 			isNamed: true,
 		},
 		{
+			// the server reads a doubled quote in a quoted name as one quote
+			chType:  "Tuple(`a``b` Int8, \"c\"\"d\" String, ```` UInt8, `e\\\\``f` Int16)",
+			names:   []string{"a`b", "c\"d", "`", "e\\`f"},
+			types:   []string{"Int8", "String", "UInt8", "Int16"},
+			isNamed: true,
+		},
+		{
 			// parentheses and commas in a backquoted name belong to the name
 			chType:  "Tuple(`price (usd)` Float64, `a, b` Int64, `x (y` Int8, `z)` Int8, e String)",
 			names:   []string{"price (usd)", "a, b", "x (y", "z)", "e"},
