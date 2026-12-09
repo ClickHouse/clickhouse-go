@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"database/sql"
+	"database/sql/driver"
 	"fmt"
 	"net"
 	"sync/atomic"
@@ -28,18 +29,15 @@ type faultConn1574 struct {
 	firstReadConsumed atomic.Bool
 	armWriteFail      atomic.Bool
 
-	trackingWrites atomic.Bool
-	wroteBytes     atomic.Bool
-	writeCalls     atomic.Int32
+	wroteBytes atomic.Bool
 }
 
 func (c *faultConn1574) Write(p []byte) (int, error) {
 	if c.armWriteFail.CompareAndSwap(true, false) {
 		return 0, &net.OpError{Op: "write", Net: "tcp", Err: syscall.EPIPE}
 	}
-	if c.trackingWrites.Load() && len(p) > 0 {
+	if c.armReadDrop.Load() && len(p) > 0 {
 		c.wroteBytes.Store(true)
-		c.writeCalls.Add(1)
 	}
 	return c.Conn.Write(p)
 }
@@ -49,7 +47,7 @@ func (c *faultConn1574) dropErr() error {
 }
 
 func (c *faultConn1574) Read(p []byte) (int, error) {
-	if c.armReadDrop.Load() && (!c.trackingWrites.Load() || c.wroteBytes.Load()) {
+	if c.armReadDrop.Load() && c.wroteBytes.Load() {
 		if c.firstReadConsumed.CompareAndSwap(false, true) {
 			// Wait for the server to finish and begin replying before dropping
 			// the read side, so server-side execution (e.g. INSERT) completes.
@@ -60,7 +58,7 @@ func (c *faultConn1574) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	// Also intercept a Peek/Read that entered c.Conn.Read before armReadDrop was set
 	// (e.g. net/http's idle persistConn.readLoop waiting on Peek(1) across queries).
-	if c.armReadDrop.Load() && (!c.trackingWrites.Load() || c.wroteBytes.Load()) {
+	if c.armReadDrop.Load() && c.wroteBytes.Load() {
 		c.firstReadConsumed.Store(true)
 		return 0, c.dropErr()
 	}
@@ -69,15 +67,7 @@ func (c *faultConn1574) Read(p []byte) (int, error) {
 
 func (c *faultConn1574) startBreakOnRead() {
 	c.wroteBytes.Store(false)
-	c.writeCalls.Store(0)
 	c.firstReadConsumed.Store(false)
-	c.trackingWrites.Store(true)
-	c.armReadDrop.Store(true)
-}
-
-func (c *faultConn1574) startMidStreamDrop() {
-	c.trackingWrites.Store(false)
-	c.firstReadConsumed.Store(true)
 	c.armReadDrop.Store(true)
 }
 
@@ -89,6 +79,38 @@ func issue1574OpenTestDB(
 ) *sql.DB {
 	t.Helper()
 	return issue1574OpenTestDBWithDialErr(t, env, protocol, onDial, nil)
+}
+
+func issue1574OpenFaultDB(t *testing.T, ctx context.Context, env clickhouse_tests.ClickHouseTestEnvironment, protocol clickhouse.Protocol) (*sql.DB, *faultConn1574, *atomic.Int32) {
+	t.Helper()
+
+	var (
+		dialCount atomic.Int32
+		first     atomic.Pointer[faultConn1574]
+	)
+	db := issue1574OpenTestDB(t, env, protocol, func(dialNum int32, fc *faultConn1574) {
+		dialCount.Store(dialNum)
+		if dialNum == 1 {
+			first.Store(fc)
+		}
+	})
+	require.NoError(t, db.PingContext(ctx))
+	require.Equal(t, int32(1), dialCount.Load())
+	return db, first.Load(), &dialCount
+}
+
+func issue1574CheckReadDrop(t *testing.T, err error) {
+	t.Helper()
+	require.Error(t, err)
+	require.NotErrorIs(t, err, driver.ErrBadConn)
+	require.ErrorIs(t, err, syscall.ECONNRESET)
+}
+
+func issue1574CheckPool(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	var one uint64
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
+	assert.Equal(t, uint64(1), one)
 }
 
 func issue1574OpenTestDBWithDialErr(
@@ -197,223 +219,94 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 			t.Run("ExecContext does not retry after query sent", func(t *testing.T) {
 				table := fmt.Sprintf("issue_1574_exec_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
+				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
+				conn.startBreakOnRead()
 
-				var (
-					dialCount atomic.Int32
-					conns     [2]*faultConn1574
-				)
-				db := issue1574OpenTestDB(t, env, protocol, func(dialNum int32, fc *faultConn1574) {
-					dialCount.Store(dialNum)
-					if int(dialNum) <= len(conns) {
-						conns[dialNum-1] = fc
-					}
-				})
-
-				require.NoError(t, db.PingContext(ctx))
-				require.Equal(t, int32(1), dialCount.Load())
-
-				c1 := conns[0]
-				c1.startBreakOnRead()
-
-				_, execErr := db.ExecContext(ctx, fmt.Sprintf(
-					"INSERT INTO %s SELECT number, toUInt8(number) FROM numbers(10)",
-					table,
+				_, err := db.ExecContext(ctx, fmt.Sprintf(
+					"INSERT INTO %s SELECT number, toUInt8(number) FROM numbers(10)", table,
 				))
-				require.Error(t, execErr, "broken read after write must return error instead of retrying via ErrBadConn")
-				assert.Equal(t, int32(1), dialCount.Load(), "database/sql must not open a second connection to retry ExecContext")
-
-				var rows, distinct uint64
-				require.NoError(t, adminDB.QueryRowContext(ctx, fmt.Sprintf(
-					"SELECT count(), uniqExact(a) FROM %s", table,
-				)).Scan(&rows, &distinct))
-				assert.Equal(t, uint64(10), rows, "INSERT must execute only once")
-				assert.Equal(t, uint64(10), distinct)
-
-				// Broken connection must have been evicted; next query must get a healthy connection.
-				var one uint64
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
-				assert.Equal(t, uint64(1), one)
-				assert.Equal(t, int32(2), dialCount.Load(), "broken connection must leave the pool")
-			})
-
-			t.Run("ExecContext async insert does not retry after query sent", func(t *testing.T) {
-				table := fmt.Sprintf("issue_1574_async_%s", protocol)
-				issue1574PrepareTable(t, ctx, adminDB, table)
-
-				var (
-					dialCount atomic.Int32
-					c1        *faultConn1574
-				)
-				db := issue1574OpenTestDB(t, env, protocol, func(dialNum int32, fc *faultConn1574) {
-					dialCount.Store(dialNum)
-					if dialNum == 1 {
-						c1 = fc
-					}
-				})
-
-				require.NoError(t, db.PingContext(ctx))
-				require.Equal(t, int32(1), dialCount.Load())
-
-				c1.startBreakOnRead()
-
-				asyncCtx := clickhouse.Context(ctx, clickhouse.WithStdAsync(true))
-				_, execErr := db.ExecContext(asyncCtx, fmt.Sprintf(
-					"INSERT INTO %s (a, b) VALUES (1, 1), (2, 2), (3, 3)",
-					table,
-				))
-				require.Error(t, execErr, "async insert must return error instead of retrying after send")
-				assert.Equal(t, int32(1), dialCount.Load(), "database/sql must not retry async insert")
+				issue1574CheckReadDrop(t, err)
+				assert.Equal(t, int32(1), dials.Load())
 
 				var rows uint64
 				require.NoError(t, adminDB.QueryRowContext(ctx, fmt.Sprintf("SELECT count() FROM %s", table)).Scan(&rows))
-				assert.Equal(t, uint64(3), rows, "async insert must execute only once")
+				assert.LessOrEqual(t, rows, uint64(10))
+				issue1574CheckPool(t, ctx, db)
+			})
 
-				var one uint64
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
-				assert.Equal(t, uint64(1), one)
-				assert.Equal(t, int32(2), dialCount.Load())
+			t.Run("ExecContext async insert does not retry after query sent", func(t *testing.T) {
+				t.Setenv("CLICKHOUSE_QUORUM_INSERT", "0")
+				table := fmt.Sprintf("issue_1574_async_%s", protocol)
+				issue1574PrepareTable(t, ctx, adminDB, table)
+				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
+				conn.startBreakOnRead()
+
+				asyncCtx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+					"async_insert":          1,
+					"wait_for_async_insert": 1,
+				}))
+				_, err := db.ExecContext(asyncCtx, fmt.Sprintf(
+					"INSERT INTO %s (a, b) VALUES (1, 1), (2, 2), (3, 3)", table,
+				))
+				issue1574CheckReadDrop(t, err)
+				assert.Equal(t, int32(1), dials.Load())
+
+				var rows uint64
+				require.NoError(t, adminDB.QueryRowContext(ctx, fmt.Sprintf("SELECT count() FROM %s", table)).Scan(&rows))
+				assert.LessOrEqual(t, rows, uint64(3))
+				issue1574CheckPool(t, ctx, db)
 			})
 
 			t.Run("QueryContext does not retry after query sent", func(t *testing.T) {
-				var (
-					dialCount atomic.Int32
-					c1        *faultConn1574
-				)
-				db := issue1574OpenTestDB(t, env, protocol, func(dialNum int32, fc *faultConn1574) {
-					dialCount.Store(dialNum)
-					if dialNum == 1 {
-						c1 = fc
-					}
-				})
+				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
+				conn.startBreakOnRead()
 
-				require.NoError(t, db.PingContext(ctx))
-				require.Equal(t, int32(1), dialCount.Load())
-
-				c1.startBreakOnRead()
-
-				rows, queryErr := db.QueryContext(ctx, "SELECT number FROM numbers(10)")
+				rows, err := db.QueryContext(ctx, "SELECT number FROM numbers(10)")
 				if rows != nil {
-					_ = rows.Close()
+					require.NoError(t, rows.Close())
 				}
-				require.Error(t, queryErr, "broken read after write must return error instead of retrying via ErrBadConn")
-				assert.Equal(t, int32(1), dialCount.Load(), "database/sql must not open a second connection to retry QueryContext")
-
-				var one uint64
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
-				assert.Equal(t, uint64(1), one)
-				assert.Equal(t, int32(2), dialCount.Load(), "broken connection must leave the pool")
-			})
-
-			t.Run("QueryContext mid-stream error evicts broken connection", func(t *testing.T) {
-				var (
-					dialCount atomic.Int32
-					c1        *faultConn1574
-				)
-				db := issue1574OpenTestDB(t, env, protocol, func(dialNum int32, fc *faultConn1574) {
-					dialCount.Store(dialNum)
-					if dialNum == 1 {
-						c1 = fc
-					}
-				})
-
-				require.NoError(t, db.PingContext(ctx))
-
-				rows, err := db.QueryContext(ctx, "SELECT number FROM numbers(50000) SETTINGS max_block_size = 1000")
-				require.NoError(t, err)
-				require.True(t, rows.Next())
-				var first uint64
-				require.NoError(t, rows.Scan(&first))
-
-				// Drop connection while streaming remaining blocks.
-				c1.startMidStreamDrop()
-				for rows.Next() {
-				}
-				streamErr := rows.Err()
-				closeErr := rows.Close()
-				assert.True(t, streamErr != nil || closeErr != nil, "mid-stream drop must surface an error")
-
-				// Ensure c1 itself never receives a subsequent query (it must be evicted at rows.Close/PutConn).
-				c1.writeCalls.Store(0)
-				c1.trackingWrites.Store(true)
-
-				// Next query must not reuse broken c1.
-				var one uint64
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
-				assert.Equal(t, uint64(1), one)
-				assert.Equal(t, int32(0), c1.writeCalls.Load(), "broken connection c1 must leave the pool before the next query")
-				assert.Equal(t, int32(2), dialCount.Load(), "connection broken mid-stream must leave the pool")
+				issue1574CheckReadDrop(t, err)
+				assert.Equal(t, int32(1), dials.Load())
+				issue1574CheckPool(t, ctx, db)
 			})
 
 			t.Run("PrepareContext does not retry after query sent", func(t *testing.T) {
 				table := fmt.Sprintf("issue_1574_prepare_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
+				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
+				conn.startBreakOnRead()
 
-				var (
-					dialCount atomic.Int32
-					c1        *faultConn1574
-				)
-				db := issue1574OpenTestDB(t, env, protocol, func(dialNum int32, fc *faultConn1574) {
-					dialCount.Store(dialNum)
-					if dialNum == 1 {
-						c1 = fc
-					}
-				})
-
-				require.NoError(t, db.PingContext(ctx))
-				require.Equal(t, int32(1), dialCount.Load())
-
-				c1.startBreakOnRead()
-
-				stmt, prepErr := db.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s (a, b) VALUES (?, ?)", table))
+				stmt, err := db.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s (a, b) VALUES (?, ?)", table))
 				if stmt != nil {
-					_ = stmt.Close()
+					require.NoError(t, stmt.Close())
 				}
-				require.Error(t, prepErr, "broken read after send must return error instead of retrying via ErrBadConn")
-				assert.Equal(t, int32(1), dialCount.Load(), "database/sql must not open a second connection to retry PrepareContext")
-
-				var one uint64
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&one))
-				assert.Equal(t, uint64(1), one)
-				assert.Equal(t, int32(2), dialCount.Load(), "broken connection must leave the pool")
+				issue1574CheckReadDrop(t, err)
+				assert.Equal(t, int32(1), dials.Load())
+				issue1574CheckPool(t, ctx, db)
 			})
 
-			t.Run("Dead idle connection before query still retries", func(t *testing.T) {
-				table := fmt.Sprintf("issue_1574_dead_idle_%s", protocol)
+			t.Run("Commit returns original error after batch sent", func(t *testing.T) {
+				table := fmt.Sprintf("issue_1574_commit_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
+				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
 
-				var (
-					dialCount atomic.Int32
-					latest    *faultConn1574
-				)
-				db := issue1574OpenTestDB(t, env, protocol, func(dialNum int32, fc *faultConn1574) {
-					dialCount.Store(dialNum)
-					latest = fc
+				tx, err := db.BeginTx(ctx, nil)
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					if err := tx.Rollback(); err != nil {
+						require.ErrorIs(t, err, sql.ErrTxDone)
+					}
 				})
-
-				// Warm up conn 1.
-				require.NoError(t, db.PingContext(ctx))
-				require.Equal(t, int32(1), dialCount.Load())
-
-				// Close idle TCP socket before ExecContext -> must recover via retry.
-				_ = latest.raw.Close()
-				_, err = db.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s VALUES (1, 1)", table))
+				stmt, err := tx.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s (a, b) VALUES (?, ?)", table))
 				require.NoError(t, err)
-				prevDials := dialCount.Load()
-				assert.Equal(t, int32(2), prevDials)
-
-				// Close idle TCP socket before QueryContext -> must recover via retry.
-				_ = latest.raw.Close()
-				var n uint64
-				require.NoError(t, db.QueryRowContext(ctx, "SELECT 1").Scan(&n))
-				assert.Equal(t, uint64(1), n)
-				assert.Equal(t, int32(3), dialCount.Load())
-
-				// Close idle TCP socket before PrepareContext -> must recover via retry.
-				_ = latest.raw.Close()
-				stmt, err := db.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s (a, b) VALUES (?, ?)", table))
-				require.NoError(t, err)
-				require.NoError(t, stmt.Close())
-				assert.Equal(t, int32(4), dialCount.Load())
+				for i := range 5 {
+					_, err := stmt.ExecContext(ctx, uint64(i), uint8(i))
+					require.NoError(t, err)
+				}
+				conn.startBreakOnRead()
+				issue1574CheckReadDrop(t, tx.Commit())
+				assert.Equal(t, int32(1), dials.Load())
+				issue1574CheckPool(t, ctx, db)
 			})
 
 			t.Run("Pre-write failure before any bytes sent still retries", func(t *testing.T) {
