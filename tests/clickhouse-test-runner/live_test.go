@@ -170,9 +170,8 @@ func TestLiveHeaderOfFormat(t *testing.T) {
 	}
 }
 
-// TestLiveImplicitSelectMutation checks that a DELETE under
-// `implicit_select = 1` does not run as a query: over native, a query
-// without a result resets the session, and the temporary table is lost.
+// TestLiveImplicitSelectMutation checks that DELETE works under
+// `implicit_select = 1` and preserves the temporary table.
 func TestLiveImplicitSelectMutation(t *testing.T) {
 	requireLive(t)
 	for _, protocol := range []string{"native", "http"} {
