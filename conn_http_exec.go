@@ -11,8 +11,10 @@ func (h *httpConnect) exec(ctx context.Context, query string, args ...any) error
 		return err
 	}
 
+	h.setSessionQueryID(&options)
 	res, err := h.sendQuery(ctx, query, &options, nil) //nolint:bodyclose // false positive
 	if err != nil {
+		h.killCancelledSessionQuery(ctx, &options)
 		return err
 	}
 	defer discardAndClose(res.Body)
