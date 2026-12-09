@@ -16,9 +16,10 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 )
 
-// serveHTTPSlowQuery answers the server-info handshake, holds every request
-// whose body contains "sleep" until the client goes away, and answers every
-// other request with an empty body. It records each request.
+// serveHTTPSlowQuery answers the server-info handshake and holds every request
+// whose body contains "sleep" until the client goes away: "sleep_after_headers"
+// first sends the response headers, as ClickHouse can do before a query ends.
+// It answers every other request with an empty body and records each request.
 func serveHTTPSlowQuery(t *testing.T) (*httptest.Server, func() []capturedHTTPQuery) {
 	t.Helper()
 	var mu sync.Mutex
@@ -41,6 +42,10 @@ func serveHTTPSlowQuery(t *testing.T) (*httptest.Server, func() []capturedHTTPQu
 				return
 			}
 			_, _ = w.Write(body)
+		case strings.Contains(string(raw), "sleep_after_headers"):
+			w.WriteHeader(http.StatusOK)
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
 		case strings.Contains(string(raw), "sleep"):
 			<-r.Context().Done()
 		}
@@ -82,40 +87,48 @@ func findRequests(got []capturedHTTPQuery, part string) []capturedHTTPQuery {
 // context of a session query is cancelled, the client kills the query with a
 // request that has no session_id, so the session is not left locked.
 func TestHTTPCancelledSessionQueryIsKilled(t *testing.T) {
-	run := map[string]func(ctx context.Context, conn driver.Conn) error{
-		"exec": func(ctx context.Context, conn driver.Conn) error {
-			return conn.Exec(ctx, "SELECT sleep(3)")
+	run := map[string]func(ctx context.Context, conn driver.Conn, query string) error{
+		"exec": func(ctx context.Context, conn driver.Conn, query string) error {
+			return conn.Exec(ctx, query)
 		},
-		"query": func(ctx context.Context, conn driver.Conn) error {
-			rows, err := conn.Query(ctx, "SELECT sleep(3)")
+		"query": func(ctx context.Context, conn driver.Conn, query string) error {
+			rows, err := conn.Query(ctx, query)
 			if err == nil {
 				return rows.Close()
 			}
 			return err
 		},
 	}
+	// The context can be cancelled before the response headers arrive, or
+	// after them, while the body is read.
+	slowQueries := map[string]string{
+		"before headers": "SELECT sleep(3)",
+		"after headers":  "SELECT sleep_after_headers(3)",
+	}
 	for name, fn := range run {
-		t.Run(name, func(t *testing.T) {
-			srv, got := serveHTTPSlowQuery(t)
-			conn := openHTTPConn(t, srv.Listener.Addr().String(), Settings{"session_id": "s-2183"})
+		for when, query := range slowQueries {
+			t.Run(name+"/"+when, func(t *testing.T) {
+				srv, got := serveHTTPSlowQuery(t)
+				conn := openHTTPConn(t, srv.Listener.Addr().String(), Settings{"session_id": "s-2183"})
 
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-			defer cancel()
-			err := fn(ctx, conn)
-			require.Error(t, err)
-			require.True(t, errors.Is(err, context.DeadlineExceeded), "the caller gets the context error, got %v", err)
+				ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+				defer cancel()
+				err := fn(ctx, conn, query)
+				require.Error(t, err)
+				require.True(t, errors.Is(err, context.DeadlineExceeded), "the caller gets the context error, got %v", err)
 
-			slow := findRequests(got(), "sleep")
-			require.Len(t, slow, 1)
-			queryID := slow[0].query.Get("query_id")
-			require.NotEmpty(t, queryID, "a session query gets a query_id so it can be killed")
-			require.Equal(t, "s-2183", slow[0].query.Get("session_id"))
+				slow := findRequests(got(), query)
+				require.Len(t, slow, 1)
+				queryID := slow[0].query.Get("query_id")
+				require.NotEmpty(t, queryID, "a session query gets a query_id so it can be killed")
+				require.Equal(t, "s-2183", slow[0].query.Get("session_id"))
 
-			kill := findRequests(got(), "KILL QUERY")
-			require.Len(t, kill, 1)
-			require.Equal(t, "KILL QUERY WHERE query_id = '"+queryID+"' SYNC", kill[0].body)
-			require.Empty(t, kill[0].query.Get("session_id"), "the KILL must not wait for the locked session")
-		})
+				kill := findRequests(got(), "KILL QUERY")
+				require.Len(t, kill, 1)
+				require.Equal(t, "KILL QUERY WHERE query_id = '"+queryID+"' SYNC", kill[0].body)
+				require.Empty(t, kill[0].query.Get("session_id"), "the KILL must not wait for the locked session")
+			})
+		}
 	}
 }
 
@@ -150,4 +163,48 @@ func TestHTTPCancelledQueryWithoutSessionIsNotKilled(t *testing.T) {
 	require.Len(t, slow, 1)
 	require.Empty(t, slow[0].query.Get("query_id"), "no query_id is added without a session")
 	require.Empty(t, findRequests(got(), "KILL QUERY"))
+}
+
+// TestHTTPCancelledSessionQueryKillsServerQueryID checks that the KILL names
+// the query_id the server runs. createRequest takes it from a query_id
+// setting first, then from WithQueryID, then from the connection.
+func TestHTTPCancelledSessionQueryKillsServerQueryID(t *testing.T) {
+	tests := []struct {
+		name     string
+		conn     Settings
+		opts     []QueryOption
+		expected string
+	}{
+		{
+			name:     "query_id setting wins over WithQueryID",
+			conn:     Settings{"session_id": "s-2183"},
+			opts:     []QueryOption{WithQueryID("from-option"), WithSettings(Settings{"query_id": "from-setting"})},
+			expected: "from-setting",
+		},
+		{
+			name:     "query_id set on the connection",
+			conn:     Settings{"session_id": "s-2183", "query_id": "from-connection"},
+			expected: "from-connection",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv, got := serveHTTPSlowQuery(t)
+			conn := openHTTPConn(t, srv.Listener.Addr().String(), tt.conn)
+
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			require.Error(t, conn.Exec(Context(ctx, tt.opts...), "SELECT sleep(3)"))
+
+			slow := findRequests(got(), "sleep")
+			require.Len(t, slow, 1)
+			require.Equal(t, tt.expected, slow[0].query.Get("query_id"))
+
+			kill := findRequests(got(), "KILL QUERY")
+			require.Len(t, kill, 1)
+			require.Equal(t, "KILL QUERY WHERE query_id = '"+tt.expected+"' SYNC", kill[0].body)
+			require.Empty(t, kill[0].query.Get("session_id"))
+			require.Empty(t, kill[0].query.Get("query_id"), "the KILL runs under its own query_id")
+		})
+	}
 }

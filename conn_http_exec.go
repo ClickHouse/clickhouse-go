@@ -2,6 +2,7 @@ package clickhouse
 
 import (
 	"context"
+	"io"
 )
 
 func (h *httpConnect) exec(ctx context.Context, query string, args ...any) error {
@@ -19,5 +20,11 @@ func (h *httpConnect) exec(ctx context.Context, query string, args ...any) error
 	}
 	defer discardAndClose(res.Body)
 
+	// The server can send the headers before the query ends, so the context
+	// can also be cancelled while the body is read.
+	if _, err := io.Copy(io.Discard, res.Body); err != nil && ctx.Err() != nil {
+		h.killCancelledSessionQuery(ctx, &options)
+		return ctx.Err()
+	}
 	return nil
 }
