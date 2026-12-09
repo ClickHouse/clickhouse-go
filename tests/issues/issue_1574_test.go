@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"io"
 	"net"
 	"sync/atomic"
 	"syscall"
@@ -241,10 +242,7 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
 				conn.startBreakOnRead()
 
-				asyncCtx := clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
-					"async_insert":          1,
-					"wait_for_async_insert": 1,
-				}))
+				asyncCtx := clickhouse.Context(ctx, clickhouse.WithAsync(true))
 				_, err := db.ExecContext(asyncCtx, fmt.Sprintf(
 					"INSERT INTO %s (a, b) VALUES (1, 1), (2, 2), (3, 3)", table,
 				))
@@ -268,6 +266,27 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 				issue1574CheckReadDrop(t, err)
 				assert.Equal(t, int32(1), dials.Load())
 				issue1574CheckPool(t, ctx, db)
+			})
+
+			t.Run("QueryContext without result set runs once and keeps the connection", func(t *testing.T) {
+				table := fmt.Sprintf("issue_1574_noresult_%s", protocol)
+				issue1574PrepareTable(t, ctx, adminDB, table)
+				db, _, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
+
+				rows, err := db.QueryContext(ctx, fmt.Sprintf(
+					"INSERT INTO %s SELECT number, toUInt8(number) FROM numbers(10)", table,
+				))
+				if err == nil {
+					require.NoError(t, rows.Close())
+				} else {
+					require.ErrorIs(t, err, io.EOF)
+				}
+
+				var count uint64
+				require.NoError(t, adminDB.QueryRowContext(ctx, fmt.Sprintf("SELECT count() FROM %s", table)).Scan(&count))
+				assert.Equal(t, uint64(10), count)
+				issue1574CheckPool(t, ctx, db)
+				assert.Equal(t, int32(1), dials.Load())
 			})
 
 			t.Run("PrepareContext does not retry after query sent", func(t *testing.T) {

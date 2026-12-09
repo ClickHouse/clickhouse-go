@@ -267,8 +267,10 @@ func (std *stdDriver) unsent(err error) bool {
 	return isConnBrokenError(err) && !std.conn.hasWrittenBytes()
 }
 
+// closeOnBrokenError closes the connection after a broken-connection error.
+// A bare io.EOF is a clean end of stream and keeps the connection open.
 func (std *stdDriver) closeOnBrokenError(err error) {
-	if isConnBrokenError(err) {
+	if err != io.EOF && isConnBrokenError(err) {
 		if closeErr := std.conn.close(); closeErr != nil {
 			std.logger.Debug("failed to close broken connection", slog.Any("error", closeErr))
 		}
