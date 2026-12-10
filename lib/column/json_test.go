@@ -3,6 +3,7 @@ package column
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -736,4 +737,35 @@ func TestJSONAppendRejectsNonSlice(t *testing.T) {
 				"Append is columnar — single values must be an error, not a silent 0-row success")
 		})
 	}
+}
+
+// TestJSONParseTypeNameWhitespace verifies that the JSON type parser reads every
+// whitespace character that the server accepts in a type name (space, tab, line feed,
+// carriage return, form feed and vertical tab) as a separator.
+// See https://github.com/ClickHouse/clickhouse-go/issues/2261.
+func TestJSONParseTypeNameWhitespace(t *testing.T) {
+	for _, ws := range []string{" ", "\t", "\n", "\r", "\f", "\v", " \t\n"} {
+		t.Run(fmt.Sprintf("%q", ws), func(t *testing.T) {
+			col, err := (&JSON{name: "test"}).parse(Type("JSON(a"+ws+"Int64, SKIP"+ws+"b.c, SKIP"+ws+"REGEXP"+ws+"'d.*')"), &ServerContext{})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"a"}, col.typedPaths)
+			require.Len(t, col.typedColumns, 1)
+			assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+			assert.Equal(t, []string{"b.c", "d.*"}, col.skipPaths)
+		})
+	}
+
+	t.Run("keyword prefix of a typed path", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(SKIPPED Int64, `SKIP` String)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"SKIPPED", "SKIP"}, col.typedPaths)
+		assert.Empty(t, col.skipPaths)
+	})
+
+	t.Run("backticked paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(`a.b`\tInt64, SKIP\t`c.d`)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a.b"}, col.typedPaths)
+		assert.Equal(t, []string{"c.d"}, col.skipPaths)
+	})
 }

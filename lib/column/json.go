@@ -115,31 +115,29 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
-		if strings.HasPrefix(typePart, "SKIP REGEXP") {
-			pattern := strings.TrimPrefix(typePart, "SKIP REGEXP")
-			pattern = strings.Trim(pattern, " '")
-			c.skipPaths = append(c.skipPaths, pattern)
-			c.skipPathsIndex[pattern] = len(c.skipPaths) - 1
+		if rest, ok := cutKeyword(typePart, "SKIP"); ok {
+			if pattern, ok := cutKeyword(rest, "REGEXP"); ok {
+				pattern = strings.TrimFunc(pattern, func(r rune) bool { return isTypeNameSpace(r) || r == '\'' })
+				c.skipPaths = append(c.skipPaths, pattern)
+				c.skipPathsIndex[pattern] = len(c.skipPaths) - 1
 
-			continue
-		}
+				continue
+			}
 
-		if strings.HasPrefix(typePart, "SKIP") {
-			path := strings.TrimPrefix(typePart, "SKIP")
-			path = strings.Trim(path, " `")
+			path := strings.TrimFunc(rest, func(r rune) bool { return isTypeNameSpace(r) || r == '`' })
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
 
 			continue
 		}
 
-		typedPathParts := strings.SplitN(typePart, " ", 2)
-		if len(typedPathParts) != 2 {
+		sep := strings.IndexFunc(typePart, isTypeNameSpace)
+		if sep < 0 {
 			continue
 		}
 
-		typedPath := strings.Trim(typedPathParts[0], "`")
-		typeName := strings.TrimSpace(typedPathParts[1])
+		typedPath := strings.Trim(typePart[:sep], "`")
+		typeName := strings.TrimFunc(typePart[sep:], isTypeNameSpace)
 
 		c.typedPaths = append(c.typedPaths, typedPath)
 		c.typedPathsIndex[typedPath] = len(c.typedPaths) - 1
@@ -1078,6 +1076,27 @@ func (c *JSON) Decode(reader *proto.Reader, rows int) error {
 	default:
 		return fmt.Errorf("unsupported JSON serialization version for decode: %d", c.serializationVersion)
 	}
+}
+
+// isTypeNameSpace reports whether r is whitespace in a ClickHouse type name: space, tab, line
+// feed, vertical tab, form feed or carriage return, as the server's lexer accepts.
+// See https://clickhouse.com/docs/reference/syntax#spaces.
+func isTypeNameSpace(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\v', '\f', '\r':
+		return true
+	}
+	return false
+}
+
+// cutKeyword reports whether s starts with keyword followed by at least one whitespace
+// character, and returns the rest of s with that leading whitespace removed.
+func cutKeyword(s, keyword string) (rest string, ok bool) {
+	rest, ok = strings.CutPrefix(s, keyword)
+	if !ok || rest == "" || !isTypeNameSpace(rune(rest[0])) {
+		return "", false
+	}
+	return strings.TrimLeftFunc(rest, isTypeNameSpace), true
 }
 
 // splitWithDelimiters splits the string while considering backticks and parentheses
