@@ -115,28 +115,28 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
-		if rest, ok := cutKeyword(typePart, "SKIP"); ok {
-			if pattern, ok := cutKeyword(rest, "REGEXP"); ok {
-				pattern = strings.TrimFunc(pattern, func(r rune) bool { return isTypeNameSpace(r) || r == '\'' })
+		if rest, ok := cutKeyword(typePart, "SKIP", '`'); ok {
+			if pattern, ok := cutKeyword(rest, "REGEXP", '\''); ok {
+				pattern = unquote(pattern, '\'')
 				c.skipPaths = append(c.skipPaths, pattern)
 				c.skipPathsIndex[pattern] = len(c.skipPaths) - 1
 
 				continue
 			}
 
-			path := strings.TrimFunc(rest, func(r rune) bool { return isTypeNameSpace(r) || r == '`' })
+			path := unquote(rest, '`')
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
 
 			continue
 		}
 
-		sep := strings.IndexFunc(typePart, isTypeNameSpace)
+		sep := indexUnquotedSpace(typePart)
 		if sep < 0 {
 			continue
 		}
 
-		typedPath := strings.Trim(typePart[:sep], "`")
+		typedPath := unquote(typePart[:sep], '`')
 		typeName := strings.TrimFunc(typePart[sep:], isTypeNameSpace)
 
 		c.typedPaths = append(c.typedPaths, typedPath)
@@ -1089,14 +1089,40 @@ func isTypeNameSpace(r rune) bool {
 	return false
 }
 
-// cutKeyword reports whether s starts with keyword followed by at least one whitespace
-// character, and returns the rest of s with that leading whitespace removed.
-func cutKeyword(s, keyword string) (rest string, ok bool) {
+// cutKeyword reports whether s starts with keyword followed by whitespace or by the quote
+// character that may open the next token directly (as in SKIP`a.b`), and returns the rest
+// of s with leading whitespace removed.
+func cutKeyword(s, keyword string, quote byte) (rest string, ok bool) {
 	rest, ok = strings.CutPrefix(s, keyword)
-	if !ok || rest == "" || !isTypeNameSpace(rune(rest[0])) {
+	if !ok || rest == "" || (!isTypeNameSpace(rune(rest[0])) && rest[0] != quote) {
 		return "", false
 	}
 	return strings.TrimLeftFunc(rest, isTypeNameSpace), true
+}
+
+// unquote trims the whitespace around s and then removes one pair of enclosing quote
+// characters, keeping any whitespace inside the quotes.
+func unquote(s string, quote byte) string {
+	s = strings.TrimFunc(s, isTypeNameSpace)
+	if len(s) >= 2 && s[0] == quote && s[len(s)-1] == quote {
+		return s[1 : len(s)-1]
+	}
+	return s
+}
+
+// indexUnquotedSpace returns the index of the first whitespace character in s that is not
+// inside backticks, or -1 if there is none.
+func indexUnquotedSpace(s string) int {
+	inBackticks := false
+	for i := 0; i < len(s); i++ {
+		switch {
+		case s[i] == '`':
+			inBackticks = !inBackticks
+		case !inBackticks && isTypeNameSpace(rune(s[i])):
+			return i
+		}
+	}
+	return -1
 }
 
 // splitWithDelimiters splits the string while considering backticks and parentheses

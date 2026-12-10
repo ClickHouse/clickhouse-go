@@ -768,4 +768,26 @@ func TestJSONParseTypeNameWhitespace(t *testing.T) {
 		assert.Equal(t, []string{"a.b"}, col.typedPaths)
 		assert.Equal(t, []string{"c.d"}, col.skipPaths)
 	})
+
+	t.Run("quote right after keyword", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(SKIP`a.b`, SKIP REGEXP'c.*')", &ServerContext{})
+		require.NoError(t, err)
+		assert.Empty(t, col.typedPaths)
+		assert.Equal(t, []string{"a.b", "c.*"}, col.skipPaths)
+	})
+
+	t.Run("whitespace inside quoted typed paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(`a\tb` Int64, `c d`\tString)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a\tb", "c d"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 2)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+	})
+
+	t.Run("whitespace inside quoted skip paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(SKIP `x\t`, SKIP REGEXP '\ty')", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x\t", "\ty"}, col.skipPaths)
+	})
 }
