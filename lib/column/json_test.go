@@ -835,6 +835,21 @@ func TestJSONParseTypeNameWhitespace(t *testing.T) {
 		assert.Equal(t, []string{"ab", "c=d", "e\\\x7ff", "g?h", "i\xefj"}, col.typedPaths)
 	})
 
+	// The server rejects these type names because the closing quote is missing.
+	for _, typ := range []string{
+		"JSON(`a\\x4` Int64)",       // \x reads the closing backtick as a hex digit
+		"JSON(`a\\x` Int64)",        // \x reads past the closing backtick
+		"JSON(`a.b Int64)",          // no closing backtick
+		"JSON(SKIP `a\\x4`)",        // the same in a SKIP path
+		"JSON(SKIP REGEXP 'a\\x4')", // the same in a SKIP REGEXP pattern
+	} {
+		t.Run("missing closing quote "+typ, func(t *testing.T) {
+			_, err := (&JSON{name: "test"}).parse(Type(typ), &ServerContext{})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "missing closing quote")
+		})
+	}
+
 	t.Run("escapes in skip paths and patterns", func(t *testing.T) {
 		col, err := (&JSON{name: "test"}).parse(Type("JSON(SKIP `a\\`b`, SKIP REGEXP 'x\\\\.y', SKIP REGEXP 'a{1,2}')"), &ServerContext{})
 		require.NoError(t, err)

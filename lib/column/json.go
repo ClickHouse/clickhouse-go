@@ -119,7 +119,10 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			if pattern, ok := cutKeyword(rest, "REGEXP", '\''); ok {
 				pattern = strings.TrimFunc(pattern, isTypeNameSpace)
 				if strings.HasPrefix(pattern, "'") {
-					pattern, _ = readQuoted(pattern, '\'')
+					var ok bool
+					if pattern, _, ok = readQuoted(pattern, '\''); !ok {
+						return nil, missingQuoteError(t, typePart)
+					}
 				}
 				c.skipPaths = append(c.skipPaths, pattern)
 				c.skipPathsIndex[pattern] = len(c.skipPaths) - 1
@@ -127,14 +130,20 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 				continue
 			}
 
-			path, _ := readPath(rest)
+			path, _, ok := readPath(rest)
+			if !ok {
+				return nil, missingQuoteError(t, typePart)
+			}
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
 
 			continue
 		}
 
-		typedPath, typeName := readPath(typePart)
+		typedPath, typeName, ok := readPath(typePart)
+		if !ok {
+			return nil, missingQuoteError(t, typePart)
+		}
 		typeName = strings.TrimFunc(typeName, isTypeNameSpace)
 		if typedPath == "" || typeName == "" {
 			continue
@@ -1104,8 +1113,9 @@ func cutKeyword(s, keyword string, quote byte) (rest string, ok bool) {
 // readQuoted reads the quoted text at the start of s, where s[0] is the quote character, and
 // returns its content together with the number of bytes read, quotes included. It decodes the
 // text the way the server does: a doubled quote is one quote character, and a backslash starts
-// an escape sequence (see decodeEscape). If the closing quote is missing, it reads to the end.
-func readQuoted(s string, quote byte) (value string, n int) {
+// an escape sequence (see decodeEscape). ok is false if the closing quote is missing, as the server
+// rejects such text. This includes a \x escape that reads the closing quote as a hex digit.
+func readQuoted(s string, quote byte) (value string, n int, ok bool) {
 	var b strings.Builder
 	i := 1
 	for i < len(s) {
@@ -1116,13 +1126,13 @@ func readQuoted(s string, quote byte) (value string, n int) {
 			b.WriteByte(quote)
 			i += 2
 		case s[i] == quote:
-			return b.String(), i + 1
+			return b.String(), i + 1, true
 		default:
 			b.WriteByte(s[i])
 			i++
 		}
 	}
-	return b.String(), len(s)
+	return b.String(), len(s), false
 }
 
 // decodeEscape writes the character of the escape sequence that starts after a backslash, where
@@ -1136,7 +1146,10 @@ func readQuoted(s string, quote byte) (value string, n int) {
 //     is \ ' " ` / = or a control character below 0x20. So \q stays \q, \= gives =, and the
 //     pattern 'x\\.y' gives x\.y.
 func decodeEscape(b *strings.Builder, s string) int {
-	if s[0] == 'x' && len(s) >= 3 {
+	if s[0] == 'x' {
+		if len(s) < 3 {
+			return len(s) + 1 // the server reads past the end of the text
+		}
 		b.WriteByte(byte(hexValue(s[1])*16 + hexValue(s[2])))
 		return 4
 	}
@@ -1194,13 +1207,17 @@ func hexValue(c byte) int {
 // The server reads a.`b c`, `a.b c` and `a`.`b c` as the same path, so the quotes are removed
 // and the segments are joined: all three give "a.b c". After a quoted segment the path ends
 // unless a dot follows, so the type name can come directly after the quote (`a.b`Int64).
-// Escape sequences in a quoted segment are decoded with readQuoted.
-func readPath(s string) (path, rest string) {
+// Escape sequences in a quoted segment are decoded with readQuoted. ok is false if a quoted
+// segment has no closing quote.
+func readPath(s string) (path, rest string, ok bool) {
 	var b strings.Builder
 	i := 0
 	for {
 		if i < len(s) && s[i] == '`' {
-			segment, n := readQuoted(s[i:], '`')
+			segment, n, ok := readQuoted(s[i:], '`')
+			if !ok {
+				return "", "", false
+			}
 			b.WriteString(segment)
 			i += n
 		} else {
@@ -1216,8 +1233,13 @@ func readPath(s string) (path, rest string) {
 			i++
 			continue
 		}
-		return b.String(), s[i:]
+		return b.String(), s[i:], true
 	}
+}
+
+// missingQuoteError is the error for a part of a JSON type whose quoted text has no closing quote.
+func missingQuoteError(t Type, part string) error {
+	return fmt.Errorf("invalid JSON type %q: missing closing quote in %q", string(t), part)
 }
 
 // splitWithDelimiters splits the string while considering backticks and parentheses
