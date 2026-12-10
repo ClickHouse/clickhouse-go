@@ -244,23 +244,27 @@ func (b *httpBatch) Send() (err error) {
 		b.conn.applyNativeCompressionSettings(options.settings, true)
 	}
 
+	// Encode the block before the HTTP request starts. An encode error then
+	// returns here, and the server gets no request. Once the request has
+	// started, an error can only cut the body, and the server keeps a session
+	// locked for a while after a cut body.
+	b.conn.buffer.Reset()
+	if err := b.conn.writeData(b.block); err != nil {
+		return err
+	}
+
 	compressionWriter := b.conn.compressionPool.Get()
 	defer b.conn.compressionPool.Put(compressionWriter)
 	pipeReader, pipeWriter := io.Pipe()
 	connWriter := compressionWriter.reset(pipeWriter)
 
-	// The goroutine exits after it writes the block or after a step fails. It
-	// closes the pipe with the error of the failed step, so the HTTP request fails
-	// and Send returns the error. Do not close connWriter after a failure. Without
-	// gzip, deflate or br, connWriter is pipeWriter, and Close ends the body with
-	// no error.
+	// The goroutine closes the pipe with the error of the failed step, so the
+	// HTTP request fails and Send returns the error. Do not close connWriter
+	// after a failure. Without gzip, deflate or br, connWriter is pipeWriter,
+	// and Close ends the body with no error.
 	go func() {
 		var err error
 		defer func() { pipeWriter.CloseWithError(err) }()
-		b.conn.buffer.Reset()
-		if err = b.conn.writeData(b.block); err != nil {
-			return
-		}
 		if _, err = connWriter.Write(b.conn.buffer.Buf); err != nil {
 			return
 		}
