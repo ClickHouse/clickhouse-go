@@ -790,4 +790,26 @@ func TestJSONParseTypeNameWhitespace(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, []string{"x\t", "\ty"}, col.skipPaths)
 	})
+
+	// The expected paths are the paths the server stores for these type names.
+	t.Run("quoted path segments", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(a.`b c` Int64, `d e`.f String, g.`h`.i Bool, `j`.`k` Int32, SKIP l.`m n`, SKIP `o p`.q)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a.b c", "d e.f", "g.h.i", "j.k"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 4)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+		assert.Equal(t, Type("Bool"), col.typedColumns[2].Type())
+		assert.Equal(t, Type("Int32"), col.typedColumns[3].Type())
+		assert.Equal(t, []string{"l.m n", "o p.q"}, col.skipPaths)
+	})
+
+	t.Run("type name right after quoted path", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(`a.b`Int64, c.`d e`String)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a.b", "c.d e"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 2)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+	})
 }

@@ -124,20 +124,18 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 				continue
 			}
 
-			path := unquote(rest, '`')
+			path, _ := readPath(rest)
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
 
 			continue
 		}
 
-		sep := indexUnquotedSpace(typePart)
-		if sep < 0 {
+		typedPath, typeName := readPath(typePart)
+		typeName = strings.TrimFunc(typeName, isTypeNameSpace)
+		if typedPath == "" || typeName == "" {
 			continue
 		}
-
-		typedPath := unquote(typePart[:sep], '`')
-		typeName := strings.TrimFunc(typePart[sep:], isTypeNameSpace)
 
 		c.typedPaths = append(c.typedPaths, typedPath)
 		c.typedPathsIndex[typedPath] = len(c.typedPaths) - 1
@@ -1110,19 +1108,39 @@ func unquote(s string, quote byte) string {
 	return s
 }
 
-// indexUnquotedSpace returns the index of the first whitespace character in s that is not
-// inside backticks, or -1 if there is none.
-func indexUnquotedSpace(s string) int {
-	inBackticks := false
-	for i := 0; i < len(s); i++ {
-		switch {
-		case s[i] == '`':
-			inBackticks = !inBackticks
-		case !inBackticks && isTypeNameSpace(rune(s[i])):
-			return i
+// readPath reads the JSON path at the start of s and returns it together with the rest of s.
+// A path is one or more segments joined by dots. A segment is a run of characters without
+// whitespace, dots or backticks, or a backtick-quoted identifier that can contain any of them.
+// The server reads a.`b c`, `a.b c` and `a`.`b c` as the same path, so the quotes are removed
+// and the segments are joined: all three give "a.b c". After a quoted segment the path ends
+// unless a dot follows, so the type name can come directly after the quote (`a.b`Int64).
+func readPath(s string) (path, rest string) {
+	var b strings.Builder
+	i := 0
+	for {
+		if i < len(s) && s[i] == '`' {
+			end := strings.IndexByte(s[i+1:], '`')
+			if end < 0 {
+				b.WriteString(s[i+1:])
+				return b.String(), ""
+			}
+			b.WriteString(s[i+1 : i+1+end])
+			i += end + 2
+		} else {
+			start := i
+			for i < len(s) && s[i] != '.' && s[i] != '`' && !isTypeNameSpace(rune(s[i])) {
+				i++
+			}
+			b.WriteString(s[start:i])
 		}
+
+		if i < len(s) && s[i] == '.' {
+			b.WriteByte('.')
+			i++
+			continue
+		}
+		return b.String(), s[i:]
 	}
-	return -1
 }
 
 // splitWithDelimiters splits the string while considering backticks and parentheses
