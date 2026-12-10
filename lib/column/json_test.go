@@ -812,4 +812,32 @@ func TestJSONParseTypeNameWhitespace(t *testing.T) {
 		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
 		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
 	})
+
+	// The expected paths below are the bytes the server stores for these type names.
+	t.Run("escaped backticks in quoted paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\`b` Int64, `c``d` String)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a`b", "c`d"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 2)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+	})
+
+	t.Run("escape sequences in quoted paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\tb` Int64, `c\\\\d` Int64, `e\\x41` Int64, `f\\qg` Int64, `h\\ei` Int64, `j\\/k` Int64, `l\\am` Int64)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a\tb", `c\d`, "eA", `f\qg`, "h\x1bi", "j/k", "l\am"}, col.typedPaths)
+	})
+
+	t.Run("escapes in skip paths and patterns", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(SKIP `a\\`b`, SKIP REGEXP 'x\\\\.y', SKIP REGEXP 'a{1,2}')"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a`b", `x\.y`, "a{1,2}"}, col.skipPaths)
+	})
+
+	t.Run("comma after escaped backtick", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\`,b` Int64, c String)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a`,b", "c"}, col.typedPaths)
+	})
 }
