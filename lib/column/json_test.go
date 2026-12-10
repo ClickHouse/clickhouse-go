@@ -829,6 +829,12 @@ func TestJSONParseTypeNameWhitespace(t *testing.T) {
 		assert.Equal(t, []string{"a\tb", `c\d`, "eA", `f\qg`, "h\x1bi", "j/k", "l\am"}, col.typedPaths)
 	})
 
+	t.Run("escapes the server reads in a special way", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\Nb` Int64, `c\\=d` Int64, `e\\\x7ff` Int64, `g\\x4gh` Int64, `i\\xggj` Int64)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ab", "c=d", "e\\\x7ff", "g?h", "i\xefj"}, col.typedPaths)
+	})
+
 	t.Run("escapes in skip paths and patterns", func(t *testing.T) {
 		col, err := (&JSON{name: "test"}).parse(Type("JSON(SKIP `a\\`b`, SKIP REGEXP 'x\\\\.y', SKIP REGEXP 'a{1,2}')"), &ServerContext{})
 		require.NoError(t, err)

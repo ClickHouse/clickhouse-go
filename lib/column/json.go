@@ -1127,18 +1127,21 @@ func readQuoted(s string, quote byte) (value string, n int) {
 
 // decodeEscape writes the character of the escape sequence that starts after a backslash, where
 // s is the text after the backslash, and returns the number of bytes read, backslash included.
-// It follows the server: \xHH is a byte in hex, \a \b \e \f \n \r \t \v \0 are control
-// characters, and any other character stands for itself. For convenience in LIKE and regular
-// expressions, the server keeps the backslash before a printable character other than \ ' " ` /,
-// so \q stays \q and the pattern 'x\\.y' gives x\.y.
+// It follows the server's rules (parseComplexEscapeSequence):
+//   - \xHH is the byte with the two hex digits HH. The server always reads two characters and
+//     counts a character that is not a hex digit as -1, so this does the same.
+//   - \N is removed: the server reads it as an empty string.
+//   - \a \b \e \f \n \r \t \v \0 are control characters; any other character stands for itself.
+//   - For convenience in LIKE and regular expressions, the backslash is kept unless the character
+//     is \ ' " ` / = or a control character below 0x20. So \q stays \q, \= gives =, and the
+//     pattern 'x\\.y' gives x\.y.
 func decodeEscape(b *strings.Builder, s string) int {
 	if s[0] == 'x' && len(s) >= 3 {
-		hi, okHi := hexValue(s[1])
-		lo, okLo := hexValue(s[2])
-		if okHi && okLo {
-			b.WriteByte(hi<<4 | lo)
-			return 4
-		}
+		b.WriteByte(byte(hexValue(s[1])*16 + hexValue(s[2])))
+		return 4
+	}
+	if s[0] == 'N' {
+		return 2
 	}
 
 	c := s[0]
@@ -1164,7 +1167,7 @@ func decodeEscape(b *strings.Builder, s string) int {
 	}
 
 	switch {
-	case c == '\\', c == '\'', c == '"', c == '`', c == '/', c < 0x20, c == 0x7f:
+	case c == '\\', c == '\'', c == '"', c == '`', c == '/', c == '=', c < 0x20:
 	default:
 		b.WriteByte('\\')
 	}
@@ -1172,17 +1175,17 @@ func decodeEscape(b *strings.Builder, s string) int {
 	return 2
 }
 
-// hexValue returns the value of the hexadecimal digit c.
-func hexValue(c byte) (byte, bool) {
+// hexValue returns the value of the hexadecimal digit c, or -1 if c is not a hex digit.
+func hexValue(c byte) int {
 	switch {
 	case c >= '0' && c <= '9':
-		return c - '0', true
+		return int(c - '0')
 	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
+		return int(c-'a') + 10
 	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10, true
+		return int(c-'A') + 10
 	}
-	return 0, false
+	return -1
 }
 
 // readPath reads the JSON path at the start of s and returns it together with the rest of s.
