@@ -60,18 +60,21 @@ func Test2298(t *testing.T) {
 }
 
 // requireTestFailure runs check with a testing.TB that records a failure, and requires that
-// check failed that TB and did not panic.
+// check failed that TB and stopped it, with no panic.
 func requireTestFailure(t *testing.T, check func(testing.TB)) {
 	t.Helper()
 	rec := &failRecorder{TB: t}
 	done := make(chan any)
+	returned := false
 	// The goroutine ends when check returns, panics, or calls rec.FailNow.
 	go func() {
 		defer func() { done <- recover() }()
 		check(rec)
+		returned = true
 	}()
 	require.Nil(t, <-done, "the check panicked")
 	require.True(t, rec.failed, "the check did not fail the test")
+	require.False(t, returned, "the check did not stop the test")
 }
 
 type failRecorder struct {

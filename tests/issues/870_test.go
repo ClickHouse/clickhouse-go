@@ -21,6 +21,7 @@ func Test870(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 	)
+	require.NoError(t, err)
 
 	if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 8, 0) {
 		t.Skip(fmt.Errorf("unsupported clickhouse version"))
@@ -28,7 +29,6 @@ func Test870(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	require.NoError(t, err)
 	env, err := clickhouse_tests.GetTestEnvironment(testSet)
 	require.NoError(t, err)
 	ddl := fmt.Sprintf("CREATE TABLE `%s`.`test_870` (Col1 String, Col2 Int64) Engine MergeTree() ORDER BY tuple()", env.Database)

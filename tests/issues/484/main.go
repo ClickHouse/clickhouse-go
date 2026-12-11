@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -26,8 +27,8 @@ func main() {
 		//Debug: true,
 	})
 	if err != nil {
-		fmt.Printf("0: %v\n", err)
-		return
+		fmt.Fprintf(os.Stderr, "0: %v\n", err)
+		os.Exit(1)
 	}
 	if err := conn.Ping(); err != nil {
 		fmt.Printf("1: %v\n", err)

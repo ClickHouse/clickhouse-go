@@ -88,6 +88,7 @@ func (env *ClickHouseTestEnvironment) setVersion() error {
 	if err != nil {
 		return err
 	}
+	defer conn.Close()
 	v, err := conn.ServerVersion()
 	if err != nil {
 		return fmt.Errorf("get the server version of the test environment: %w", err)
@@ -313,7 +314,7 @@ func CreateClickHouseTestEnvironment(testSet string) (ClickHouseTestEnvironment,
 		Database:    GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
 	if err := testEnv.setVersion(); err != nil {
-		return ClickHouseTestEnvironment{}, err
+		return ClickHouseTestEnvironment{}, errors.Join(err, clickhouseContainer.Terminate(ctx))
 	}
 
 	fmt.Printf("ClickHouse %s ready: Container=%s Host=%s TCP=%d HTTP=%d SSL=%d HTTPS=%d \n",

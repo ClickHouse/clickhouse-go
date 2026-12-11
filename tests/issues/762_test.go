@@ -18,6 +18,7 @@ func Test762(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 	)
+	require.NoError(t, err)
 	rows, err := conn.Query(context.Background(), "SELECT (NULL, NULL)")
 	require.NoError(t, err)
 	for rows.Next() {
