@@ -45,60 +45,27 @@ type namedCol struct {
 func (col *Tuple) parse(t Type, sc *ServerContext) (_ Interface, err error) {
 	col.chType = t
 	var (
-		element       []rune
 		elements      []namedCol
-		brackets      int
-		quote         rune // the quote of the name or the string the parser is inside, 0 outside one
-		escaped       bool // the rune follows a backslash inside a quote
-		appendElement = func() {
+		appendElement = func(element string) {
 			if len(element) != 0 {
-				cType := strings.TrimSpace(string(element))
-				name := ""
-				if end := quotedNameEnd(cType); end != -1 {
-					// the server backquotes names that are not plain identifiers, since 26.5 also
-					// reserved words such as `values` and `from` (ClickHouse/ClickHouse#102338).
-					// A quoted name can contain a space
-					name = unescapeColName(cType[:end+1])
-					cType = cType[end+1:]
-				} else if parts := strings.SplitN(cType, " ", 2); len(parts) == 2 {
-					if !strings.Contains(parts[0], "(") {
-						name = unescapeColName(parts[0])
-						cType = parts[1]
-					}
-				}
+				name, colType := splitTupleElement(element)
 				elements = append(elements, namedCol{
 					name:    name,
-					colType: Type(strings.TrimSpace(cType)),
+					colType: Type(colType),
 				})
 			}
 		}
 	)
-	for _, r := range t.params() {
-		switch {
-		case escaped:
-			escaped = false
-		case quote != 0:
-			// a comma or a bracket inside a quoted name or a string, such as an Enum's, is not the tuple's
-			switch r {
-			case '\\':
-				escaped = true
-			case quote:
-				quote = 0
-			}
-		case r == '`' || r == '\'':
-			quote = r
-		case r == '(':
-			brackets++
-		case r == ')':
-			brackets--
-		case r == ',' && brackets == 0:
-			appendElement()
-			element = element[:0]
-			continue
+	params := t.params()
+	for {
+		i := indexTopLevelComma(params)
+		if i < 0 {
+			break
 		}
-		element = append(element, r)
+		appendElement(params[:i])
+		params = params[i+1:]
 	}
-	appendElement()
+	appendElement(params)
 	// an empty tuple, `Tuple()`, has no names
 	isNamed := len(elements) != 0
 	col.index = make(map[string]int)
@@ -247,32 +214,45 @@ func getStructFieldValue(field reflect.Value, name string) (reflect.Value, bool)
 	return sField, sField.IsValid()
 }
 
-// quotedNameEnd returns the index of the backquote that closes the quoted name at the start of element.
-// It returns -1 if element does not start with a quoted name that a type follows.
-func quotedNameEnd(element string) int {
-	if !strings.HasPrefix(element, "`") {
-		return -1
-	}
-	for i := 1; i < len(element); i++ {
-		switch element[i] {
-		case '\\':
-			i++
-		case '`':
-			if i+1 < len(element) && element[i+1] == ' ' {
-				return i
-			}
-			return -1
-		}
-	}
-	return -1
-}
-
 func unescapeColName(colName string) string {
 	s := []rune(colName)
 	if len(s) >= 2 && s[0] == '`' && s[len(s)-1] == '`' {
 		return colUnEscape.Replace(string(s[1 : len(s)-1]))
 	}
 	return colUnEscape.Replace(colName)
+}
+
+// tupleNameUnescape undoes the escapes the server writes in a quoted name: a backslash before the quote or before a
+// backslash, and \b \f \n \r \t \0 for those control characters
+var tupleNameUnescape = strings.NewReplacer(`\\`, `\`, "\\`", "`", `\"`, `"`,
+	`\b`, "\b", `\f`, "\f", `\n`, "\n", `\r`, "\r", `\t`, "\t", `\0`, "\x00")
+
+// splitTupleElement splits one Tuple element into its name and type. A name in backticks or double quotes is the
+// text between the quotes, unescaped, so it may contain spaces, commas and parentheses; the server backquotes names
+// that are not plain identifiers and, since 26.5, reserved words such as `values` and `from`
+// (ClickHouse/ClickHouse#102338), and double quotes are read the same way. An element that is only a quoted name
+// stays a type, and a quote that never closes is read as part of an unquoted name. An unquoted name ends at the
+// first whitespace, unless that first word holds a parenthesis, as in Decimal(9, 2): then the element is a type
+// without a name.
+func splitTupleElement(element string) (name, colType string) {
+	element = strings.TrimSpace(element)
+	if element != "" && (element[0] == '`' || element[0] == '"') {
+		for i := 1; i < len(element); i++ {
+			switch element[i] {
+			case '\\':
+				i++
+			case element[0]:
+				if colType = strings.TrimSpace(element[i+1:]); colType == "" {
+					return "", element
+				}
+				return tupleNameUnescape.Replace(element[1:i]), colType
+			}
+		}
+	}
+	if i := strings.IndexAny(element, " \t\n\r\f\v"); i > 0 && !strings.Contains(element[:i], "(") {
+		return element[:i], strings.TrimSpace(element[i:])
+	}
+	return "", element
 }
 
 func (col *Tuple) scanMap(targetMap reflect.Value, row int) error {

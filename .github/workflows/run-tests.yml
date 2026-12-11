@@ -9,6 +9,10 @@ on:
   pull_request:
     branches:
       - main
+  # Daily run on `main`, so that a failure is seen also on a day with no push.
+  schedule:
+    - cron: "17 1 * * *"
+  workflow_dispatch:
 
 jobs:
   test:
@@ -20,9 +24,10 @@ jobs:
           - "1.27"
           - "1.26"
         clickhouse: # https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md#scope-and-supported-versions
+          - "26.11"
+          - "26.10"
           - "26.9"
           - "26.8" # LTS
-          - "26.7"
           - "26.3" # LTS
     steps:
       - name: Checkout
