@@ -39,6 +39,7 @@ Both support TCP and HTTP transport. When in doubt, use the native interface.
 * [Server-side query parameters](https://clickhouse.com/docs/integrations/language-clients/go/clickhouse-api#server-side-query-parameters)
 * Structured logging via `log/slog` ([Logger option](#logging))
 * [Arbitrary input/output formats](#arbitrary-inputoutput-formats-experimental) — stream results or inserts as raw `CSV`, `JSONEachRow`, `Parquet`, ... (experimental, HTTP protocol only)
+* [Insert ch-go columns](#insert-ch-go-columns-experimental) — insert a pre-encoded `ch-go` `proto.Input` with no row conversion (experimental)
 * JWT authentication support
 * Wide type support: BFloat16, QBit, Dynamic, Variant, Time, Time64, LineString, MultiLineString, and more
 
@@ -545,6 +546,31 @@ See [format.go](examples/clickhouse_api/format.go) for runnable examples and the
 - **Native API only**: `database/sql` has no representation for raw format streams; open a native connection for this workload.
 - Pass the format as the argument — a trailing `FORMAT` clause in the query is rejected, since the server would honour it over the requested format.
 - The payload is always the **raw, uncompressed** format bytes. Wire compression via `Options.Compression` is transparent (the driver compresses inserts and decompresses results itself) — do not pass pre-compressed data such as a `.parquet.gz` file, it would be compressed twice.
+
+## Insert ch-go columns (experimental)
+
+`InsertInput` sends columns that the caller has built with [ch-go](https://github.com/ClickHouse/ch-go) (`proto.Input`) as one block of an `INSERT`, with no row conversion in the driver. It works over the native and the HTTP protocol, with the same pool, settings and compression as `PrepareBatch`. It is not part of `driver.Conn`: the `Conn` from `clickhouse.Open` implements the separate `driver.InputInserter` interface, which you get with a type assertion:
+
+```go
+var ts proto.ColDateTime64
+var body proto.ColStr
+// ... append rows to ts and body ...
+input := proto.Input{{Name: "ts", Data: &ts}, {Name: "body", Data: &body}}
+
+ins, ok := conn.(driver.InputInserter)
+if !ok {
+	// conn is a wrapper or a mock: use PrepareBatch, or forward InsertInput.
+}
+err := ins.InsertInput(ctx, "INSERT INTO db.logs "+input.Columns(), input)
+```
+
+See the `driver.InputInserter` godoc for the full contract. Key points:
+
+- **Experimental**: the API may change or be removed in a future minor release.
+- **Type assertion**: a `driver.Conn` that wraps or mocks the real connection does not implement `driver.InputInserter` unless it forwards `InsertInput`; when the assertion fails, fall back to `PrepareBatch` or add a forwarding method to the wrapper.
+- **Native API only**: `database/sql` has no equivalent.
+- The `INSERT` statement must list the columns of the input, in the same order; `input.Columns()` makes that list.
+- All columns must have the same number of rows. The driver does not keep the input after the call, so you can `Reset` and reuse the columns.
 
 ## Query Parameters
 
