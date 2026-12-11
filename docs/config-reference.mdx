@@ -210,7 +210,7 @@ See [Logging](/integrations/language-clients/go/configuration#logging) for full 
 | Option | Type | Default | DSN param | Per-query | Description | Best practice | When misconfigured |
 |--------|------|---------|-----------|-----------|-------------|---------------|-------------------|
 | `BlockBufferSize` | `uint8` | `2` | `block_buffer_size` | Yes (`WithBlockBufferSize`) | Decoded blocks to buffer when reading results. Enables concurrent read + decode. | Default 2 is fine. 5-10 for large streaming results. Memory = buffer x block size x concurrent queries. | Too small (1): blocks reader, higher latency. Too large (> 50): high memory, diminishing returns. |
-| `FreeBufOnConnRelease` | `bool` | `false` | — | No | Release connection memory buffer after each query instead of reusing. | `false` for high query rates. `true` in memory-constrained containers or infrequent large batches. | `false` + limited memory: buffers accumulate (memory = buffer x idle conns). `true` + high rate: GC pressure, increased CPU. |
+| `FreeBufOnConnRelease` | `bool` | `false` | — | No | Drop the connection's encode and compression buffers when released back to the pool instead of reusing. Applies only to `clickhouse.Open` over the Native protocol; silently ignored by `clickhouse.OpenDB` (`database/sql`) and HTTP. | `false` for high query rates. `true` in memory-constrained containers or infrequent large batches with `clickhouse.Open` (Native). For `database/sql`, call `db.SetConnMaxIdleTime()` or `db.SetConnMaxLifetime()`; for `clickhouse.Open` over HTTP, lower `ConnMaxLifetime` to close idle connections and reclaim buffers. | `false` + limited memory: buffers accumulate (memory = buffer x idle conns). `true` + high rate: GC pressure, increased CPU. Setting `true` with `database/sql` (`OpenDB` / `Connector`) or HTTP has no effect and returns no error. |
 
 ---
 
@@ -487,7 +487,7 @@ parse "clickhouse://user:xxxxx@127.0.0.1:9000/db": invalid URL (details hidden b
 **Cause:** Large idle connection buffers accumulating.
 
 **Fix:**
-- Set `FreeBufOnConnRelease: true` in memory-constrained environments
+- Set `FreeBufOnConnRelease: true` in memory-constrained environments (applies only to `clickhouse.Open` over the Native protocol; has no effect with `clickhouse.OpenDB` / `database/sql` or HTTP)
 - Reduce `MaxIdleConns` to limit idle connections
 - Reduce `MaxCompressionBuffer` if using compression
-- Lower `ConnMaxLifetime` to cycle connections more frequently
+- Lower `ConnMaxLifetime` (or call `db.SetConnMaxIdleTime()` / `db.SetConnMaxLifetime()` for `database/sql`) to close idle connections and reclaim their buffers
