@@ -48,6 +48,7 @@ func TestStressHTTPBatchConcurrency(t *testing.T) {
 		MaxIdleConns: 10,
 		MaxOpenConns: 10, // intense concurrency
 	})
+	require.NoError(t, err)
 	defer conn.Close()
 
 	err = conn.Exec(context.Background(), `CREATE TABLE http_batch_issue (x String) ENGINE MergeTree ORDER BY tuple()`)

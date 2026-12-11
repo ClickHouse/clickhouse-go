@@ -59,10 +59,10 @@ type ClickHouseTestEnvironment struct {
 	Container   testcontainers.Container `json:"-"`
 }
 
-func (env *ClickHouseTestEnvironment) setVersion() {
+func (env *ClickHouseTestEnvironment) setVersion() error {
 	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	if err != nil {
-		panic(err)
+		return err
 	}
 	port := env.Port
 	var tlsConfig *tls.Config
@@ -72,7 +72,7 @@ func (env *ClickHouseTestEnvironment) setVersion() {
 	}
 	timeout, err := strconv.Atoi(GetEnv("CLICKHOUSE_DIAL_TIMEOUT", "10"))
 	if err != nil {
-		panic(err)
+		return err
 	}
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr:     []string{fmt.Sprintf("%s:%d", env.Host, port)},
@@ -86,13 +86,14 @@ func (env *ClickHouseTestEnvironment) setVersion() {
 		DialTimeout: time.Duration(timeout) * time.Second,
 	})
 	if err != nil {
-		panic(err)
+		return err
 	}
 	v, err := conn.ServerVersion()
 	if err != nil {
-		panic(err)
+		return err
 	}
 	env.Version = v.Version
+	return nil
 }
 
 // CheckMinServerServerVersion reports whether the server of conn has at least the given
@@ -311,7 +312,9 @@ func CreateClickHouseTestEnvironment(testSet string) (ClickHouseTestEnvironment,
 		ContainerIP: ip,
 		Database:    GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	testEnv.setVersion()
+	if err := testEnv.setVersion(); err != nil {
+		return ClickHouseTestEnvironment{}, err
+	}
 
 	fmt.Printf("ClickHouse %s ready: Container=%s Host=%s TCP=%d HTTP=%d SSL=%d HTTPS=%d \n",
 		testEnv.Version.String(), testEnv.ContainerID[:12], testEnv.Host, testEnv.Port, testEnv.HttpPort, testEnv.SslPort, testEnv.HttpsPort)
@@ -374,7 +377,9 @@ func GetExternalTestEnvironment(testSet string) (ClickHouseTestEnvironment, erro
 		Host:      GetEnv("CLICKHOUSE_HOST", "localhost"),
 		Database:  GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	env.setVersion()
+	if err := env.setVersion(); err != nil {
+		return ClickHouseTestEnvironment{}, err
+	}
 	return env, nil
 }
 

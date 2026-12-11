@@ -147,6 +147,7 @@ func TestStdHTTPEmptyResponse(t *testing.T) {
 	for name, dsn := range dsns {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetConnectionFromDSN(dsn)
+			require.NoError(t, err)
 			defer func() {
 				conn.Exec("DROP TABLE empty_example")
 			}()

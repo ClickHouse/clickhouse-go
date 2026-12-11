@@ -3,12 +3,12 @@ package issues
 import (
 	"net"
 	"runtime"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
-	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	clickhouse_tests "github.com/ClickHouse/clickhouse-go/v2/tests"
 	clickhouse_std_tests "github.com/ClickHouse/clickhouse-go/v2/tests/std"
 )
@@ -19,6 +19,19 @@ func Test2298(t *testing.T) {
 	require.NoError(t, err)
 	closedAddr := ln.Addr().String()
 	require.NoError(t, ln.Close())
+	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	require.NoError(t, err)
+
+	t.Run("environment", func(t *testing.T) {
+		host, port, err := net.SplitHostPort(closedAddr)
+		require.NoError(t, err)
+		t.Setenv("CLICKHOUSE_USE_DOCKER", "false")
+		t.Setenv("CLICKHOUSE_USE_SSL", "false")
+		t.Setenv("CLICKHOUSE_HOST", host)
+		t.Setenv("CLICKHOUSE_PORT", port)
+		_, err = clickhouse_tests.GetTestEnvironment(testSet)
+		require.Error(t, err)
+	})
 
 	for _, protocol := range []clickhouse.Protocol{clickhouse.Native, clickhouse.HTTP} {
 		t.Run(protocol.String(), func(t *testing.T) {
@@ -31,18 +44,13 @@ func Test2298(t *testing.T) {
 			t.Cleanup(func() { failingDB.Close() })
 			requireTestFailure(t, func(tb testing.TB) { clickhouse_std_tests.CheckMinServerVersion(tb, failingDB, 1, 0, 0) })
 
-			var conn driver.Conn
-			if protocol == clickhouse.HTTP {
-				conn, err = clickhouse_tests.GetConnectionHTTP(testSet, "issue_2298", nil, nil, nil)
-			} else {
-				conn, err = clickhouse_tests.GetConnectionTCP(testSet, nil, nil, nil)
-			}
+			conn, err := clickhouse_tests.GetConnection(testSet, t, protocol, nil, nil, nil)
 			require.NoError(t, err)
 			clickhouse_tests.CleanupNativeConn(t, conn)
 			require.True(t, clickhouse_tests.CheckMinServerServerVersion(t, conn, 1, 0, 0))
 			require.False(t, clickhouse_tests.CheckMinServerServerVersion(t, conn, 999, 0, 0))
 
-			db, err := clickhouse_std_tests.GetOpenDBConnection(testSet, protocol, nil, nil, nil)
+			db, err := clickhouse_std_tests.GetDSNConnection(testSet, protocol, useSSL, nil)
 			require.NoError(t, err)
 			t.Cleanup(func() { db.Close() })
 			require.True(t, clickhouse_std_tests.CheckMinServerVersion(t, db, 1, 0, 0))
@@ -73,7 +81,11 @@ type failRecorder struct {
 
 func (r *failRecorder) Helper() {}
 
+func (r *failRecorder) Error(...any) { r.failed = true }
+
 func (r *failRecorder) Errorf(string, ...any) { r.failed = true }
+
+func (r *failRecorder) Fatal(...any) { r.FailNow() }
 
 func (r *failRecorder) Fatalf(string, ...any) { r.FailNow() }
 
