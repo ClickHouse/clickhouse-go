@@ -232,6 +232,7 @@ func TestCompressionStdDSNInvalid(t *testing.T) {
 					"compress":       []string{dsn.compress},
 					"compress_level": []string{dsn.level},
 				})
+				require.NoError(t, err)
 				const ddl = `
 				CREATE TABLE std_test_invalid_dsn_array_compress (
 					  Col1 Array(String)

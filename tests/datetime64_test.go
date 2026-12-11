@@ -378,6 +378,7 @@ func TestDateTime64TZ(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE datetime64_tz (
@@ -392,7 +393,6 @@ func TestDateTime64TZ(t *testing.T) {
 		`
 		conn.Exec(ctx, "DROP TABLE datetime64_tz")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO datetime64_tz")
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(
@@ -450,6 +450,7 @@ func TestCustomDateTime64(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE datetime64_custom (
@@ -458,7 +459,6 @@ func TestCustomDateTime64(t *testing.T) {
 	`
 		conn.Exec(ctx, "DROP TABLE datetime64_custom")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO datetime64_custom")
 		require.NoError(t, err)
 		now := time.Now().UTC().Truncate(time.Millisecond)

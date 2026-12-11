@@ -21,6 +21,7 @@ func TestNullableArray(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 	CREATE TABLE test_nullable_array (
@@ -43,7 +44,6 @@ func TestNullableArray(t *testing.T) {
 		defer func() {
 			conn.Exec(ctx, "DROP TABLE IF EXISTS test_nullable_array")
 		}()
-		require.NoError(t, err)
 		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return

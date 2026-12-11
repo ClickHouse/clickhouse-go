@@ -318,6 +318,7 @@ func TestCustomBool(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE bool_custom (
@@ -326,7 +327,6 @@ func TestCustomBool(t *testing.T) {
 		`
 		conn.Exec(ctx, "DROP TABLE bool_custom")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO bool_custom")
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(true))

@@ -90,7 +90,7 @@ func (env *ClickHouseTestEnvironment) setVersion() error {
 	}
 	v, err := conn.ServerVersion()
 	if err != nil {
-		return err
+		return fmt.Errorf("get the server version of the test environment: %w", err)
 	}
 	env.Version = v.Version
 	return nil

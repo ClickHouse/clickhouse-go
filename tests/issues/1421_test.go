@@ -25,10 +25,10 @@ func Test1421BatchFlushBrokenConn(t *testing.T) {
 	// create a dedicated test environment for this test
 	// note: test environment management is a bit messy, consider refactoring
 	env, err := tests.CreateClickHouseTestEnvironment(t.Name())
+	require.NoError(t, err)
 	tests.SetTestEnvironment(t.Name(), env)
 	require.NoError(t, tests.CreateDatabase(t.Name()))
 
-	require.NoError(t, err)
 	require.NotNil(t, env)
 	ctx := context.Background()
 	dockerClient, err := testcontainers.NewDockerClientWithOpts(ctx)
