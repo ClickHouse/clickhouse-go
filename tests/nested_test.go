@@ -19,7 +19,7 @@ func TestSimpleNested(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 22, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -60,7 +60,7 @@ func TestNestedFlattened(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 22, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -129,7 +129,7 @@ func TestFlattenedSimpleNested(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 22, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -180,7 +180,7 @@ func TestNestedUnFlattened(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 22, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -265,7 +265,7 @@ func TestNestedFlush(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 22, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

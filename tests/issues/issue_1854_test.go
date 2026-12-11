@@ -27,10 +27,10 @@ func TestIssue1854(t *testing.T) {
 			conn, err := clickhouse.Open(&opts)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, conn.Close()) })
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 8, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 24, 8, 0) {
 				t.Skip("JSON requires ClickHouse 24.8")
 			}
-			checkIssue1854(t, clickhouse_tests.CheckMinServerServerVersion(conn, 25, 6, 0), func(ctx context.Context, q string, dest ...any) error {
+			checkIssue1854(t, clickhouse_tests.CheckMinServerServerVersion(t, conn, 25, 6, 0), func(ctx context.Context, q string, dest ...any) error {
 				return conn.QueryRow(ctx, q).Scan(dest...)
 			})
 		})
@@ -38,10 +38,10 @@ func TestIssue1854(t *testing.T) {
 			db := clickhouse.OpenDB(&opts)
 			db.SetMaxOpenConns(1)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			if !clickhouse_std_tests.CheckMinServerVersion(db, 24, 8, 0) {
+			if !clickhouse_std_tests.CheckMinServerVersion(t, db, 24, 8, 0) {
 				t.Skip("JSON requires ClickHouse 24.8")
 			}
-			checkIssue1854(t, clickhouse_std_tests.CheckMinServerVersion(db, 25, 6, 0), func(ctx context.Context, q string, dest ...any) error {
+			checkIssue1854(t, clickhouse_std_tests.CheckMinServerVersion(t, db, 25, 6, 0), func(ctx context.Context, q string, dest ...any) error {
 				return db.QueryRowContext(ctx, q).Scan(dest...)
 			})
 		})

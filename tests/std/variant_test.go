@@ -26,7 +26,7 @@ func setupVariantTest(t *testing.T) *sql.DB {
 	})
 	require.NoError(t, err)
 
-	if !CheckMinServerVersion(conn, 24, 4, 0) {
+	if !CheckMinServerVersion(t, conn, 24, 4, 0) {
 		t.Skip(fmt.Errorf("unsupported clickhouse version for Variant type"))
 		return nil
 	}

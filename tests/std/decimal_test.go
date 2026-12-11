@@ -22,7 +22,7 @@ func TestStdDecimal(t *testing.T) {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetStdDSNConnection(protocol, useSSL, nil)
 			require.NoError(t, err)
-			if !CheckMinServerVersion(conn, 21, 1, 0) {
+			if !CheckMinServerVersion(t, conn, 21, 1, 0) {
 				t.Skip(fmt.Errorf("unsupported clickhouse version"))
 				return
 			}

@@ -25,7 +25,7 @@ func TestTuple(t *testing.T) {
 		require.NoError(t, err)
 		localTime := testDate.In(loc)
 
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -108,7 +108,7 @@ func TestNamedTupleWithSlice(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -143,7 +143,7 @@ func TestNamedTupleWithTypedSlice(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -180,7 +180,7 @@ func TestNamedTupleWithMap(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -214,7 +214,7 @@ func TestNamedTupleWithTypedMap(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -248,7 +248,7 @@ func TestNamedTupleWithStruct(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -290,7 +290,7 @@ func TestNamedTupleWithStructTags(t *testing.T) {
 		require.NoError(t, err)
 		ctx := context.Background()
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -336,7 +336,7 @@ func TestNamedTupleWithUnexportedStructField(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -371,7 +371,7 @@ func TestNamedTupleWithTooManyFields(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -407,7 +407,7 @@ func TestNamedTupleWithDuplicateTags(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -438,7 +438,7 @@ func TestNamedTupleWithEscapedColumns(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -467,7 +467,7 @@ func TestNamedTupleIncomplete(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -491,7 +491,7 @@ func TestUnNamedTupleWithMap(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -530,7 +530,7 @@ func TestUnNamedTupleWithStruct(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -563,7 +563,7 @@ func TestColumnarTuple(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -651,7 +651,7 @@ func TestTupleFlush(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -714,7 +714,7 @@ func TestTupleValuer(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

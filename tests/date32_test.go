@@ -21,7 +21,7 @@ func TestDate32(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -156,7 +156,7 @@ func TestNullableDate32(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -217,7 +217,7 @@ func TestColumnarDate32(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -292,7 +292,7 @@ func TestDate32Flush(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 		ctx := context.Background()
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -455,7 +455,7 @@ func TestDate32Valuer(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 		ctx := context.Background()
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

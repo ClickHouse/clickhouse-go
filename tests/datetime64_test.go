@@ -21,7 +21,7 @@ func TestDateTime64(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 20, 3, 0) {
+		if !CheckMinServerServerVersion(t, conn, 20, 3, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -115,7 +115,7 @@ func TestDateTime64AsReference(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 20, 3, 0) {
+		if !CheckMinServerServerVersion(t, conn, 20, 3, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -156,7 +156,7 @@ func TestNullableDateTime64(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 20, 3, 0) {
+		if !CheckMinServerServerVersion(t, conn, 20, 3, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -245,7 +245,7 @@ func TestColumnarDateTime64(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 20, 3, 0) {
+		if !CheckMinServerServerVersion(t, conn, 20, 3, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

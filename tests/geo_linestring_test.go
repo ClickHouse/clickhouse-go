@@ -23,7 +23,7 @@ func TestGeoLineString(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -79,7 +79,7 @@ func TestGeoLineStringFlush(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -146,7 +146,7 @@ func TestGeoLineStringValuer(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -194,7 +194,7 @@ func TestGeoLineStringEmpty(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -231,7 +231,7 @@ func TestGeoLineStringSinglePoint(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

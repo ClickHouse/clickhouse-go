@@ -22,6 +22,6 @@ func GetStdTestEnvironment() (clickhouse_tests.ClickHouseTestEnvironment, error)
 	return clickhouse_tests.GetTestEnvironment(TestSet)
 }
 
-func CheckMinServerVersion(conn *sql.DB, major, minor, patch uint64) bool {
-	return clickhouse_tests_std.CheckMinServerVersion(conn, major, minor, patch)
+func CheckMinServerVersion(conn *sql.DB, major, minor, patch uint64) (bool, error) {
+	return clickhouse_tests_std.ServerVersionAtLeast(conn, major, minor, patch)
 }

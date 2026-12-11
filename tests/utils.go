@@ -95,7 +95,18 @@ func (env *ClickHouseTestEnvironment) setVersion() {
 	env.Version = v.Version
 }
 
-func CheckMinServerServerVersion(conn driver.Conn, major, minor, patch uint64) bool {
+// CheckMinServerServerVersion reports whether the server of conn has at least the given
+// version. When the version request fails, it fails t and stops the test.
+func CheckMinServerServerVersion(t testing.TB, conn driver.Conn, major, minor, patch uint64) bool {
+	t.Helper()
+	ok, err := ServerVersionAtLeast(conn, major, minor, patch)
+	require.NoError(t, err, "failed to get the server version")
+	return ok
+}
+
+// ServerVersionAtLeast reports whether the server of conn has at least the given version.
+// It returns the error of the version request. Use it where no testing.TB is available.
+func ServerVersionAtLeast(conn driver.Conn, major, minor, patch uint64) (bool, error) {
 	var v *driver.ServerVersion
 	err := retryOnSessionLock(func() error {
 		var e error
@@ -103,13 +114,13 @@ func CheckMinServerServerVersion(conn driver.Conn, major, minor, patch uint64) b
 		return e
 	})
 	if err != nil {
-		panic(err)
+		return false, err
 	}
 	return proto.CheckMinVersion(proto.Version{
 		Major: major,
 		Minor: minor,
 		Patch: patch,
-	}, v.Version)
+	}, v.Version), nil
 }
 
 // HTTP test connections pin a per-test session_id (see getHTTPConnection) so that a
@@ -517,7 +528,11 @@ func GetConnectionWithOptions(options *clickhouse.Options) (driver.Conn, error) 
 		return nil, err
 	}
 	defer conn.Close()
-	if CheckMinServerServerVersion(conn, 22, 8, 0) {
+	ok, err := ServerVersionAtLeast(conn, 22, 8, 0)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		options.Settings["database_replicated_enforce_synchronous_settings"] = "1"
 	}
 	options.Settings["insert_quorum"], err = strconv.Atoi(GetEnv("CLICKHOUSE_QUORUM_INSERT", "1"))

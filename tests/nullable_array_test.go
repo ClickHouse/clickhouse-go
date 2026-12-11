@@ -44,7 +44,7 @@ func TestNullableArray(t *testing.T) {
 			conn.Exec(ctx, "DROP TABLE IF EXISTS test_nullable_array")
 		}()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

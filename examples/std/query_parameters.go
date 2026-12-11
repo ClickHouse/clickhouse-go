@@ -13,7 +13,11 @@ func QueryWithParameters() error {
 		return err
 	}
 
-	if !std.CheckMinServerVersion(conn, 22, 8, 0) {
+	ok, err := std.ServerVersionAtLeast(conn, 22, 8, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 

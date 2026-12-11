@@ -22,7 +22,7 @@ func TestDecimal(t *testing.T) {
 		})
 		require.NoError(t, err)
 		ctx := context.Background()
-		if !CheckMinServerServerVersion(conn, 21, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -96,7 +96,7 @@ func TestNegativeDecimal(t *testing.T) {
 		defer func() {
 			conn.Exec(ctx, "DROP TABLE IF EXISTS test_decimal")
 		}()
-		if !CheckMinServerServerVersion(conn, 21, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -132,7 +132,7 @@ func TestNullableDecimal(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -336,7 +336,7 @@ func TestDecimalValuer(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -405,7 +405,7 @@ func TestDecimalStringValuer(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

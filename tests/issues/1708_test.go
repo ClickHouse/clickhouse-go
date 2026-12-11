@@ -16,7 +16,7 @@ func Test1708(t *testing.T) {
 	conn, err := clickhousetests.TestClientWithDefaultSettings(testEnv)
 	require.NoError(t, err)
 
-	if !clickhousetests.CheckMinServerServerVersion(conn, 25, 11, 0) {
+	if !clickhousetests.CheckMinServerServerVersion(t, conn, 25, 11, 0) {
 		t.Skip("send_profile_events setting requires ClickHouse >= 25.11")
 	}
 
