@@ -229,6 +229,7 @@ func TestContextWithoutQueryOptionsDropsCallerOptions(t *testing.T) {
 		WithExternalTable(extTable),
 		WithClientInfo(ClientInfo{Comment: []string{"caller"}}),
 		WithUserLocation(loc),
+		WithProgress(func(*Progress) {}),
 	)
 
 	stripped := contextWithoutQueryOptions(parent)
@@ -243,6 +244,7 @@ func TestContextWithoutQueryOptionsDropsCallerOptions(t *testing.T) {
 	require.Empty(t, opts.parameters)
 	require.Empty(t, opts.external)
 	require.Nil(t, opts.userLocation)
+	require.Nil(t, opts.events.progress)
 	// The JWT is an Authorization header. The dial context is the first
 	// query's context, so dropping it makes an HTTPS handshake with WithJWT
 	// and no connection GetJWT go out unauthenticated.

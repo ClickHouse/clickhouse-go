@@ -46,4 +46,12 @@ func TestHTTPSummaryProgress(t *testing.T) {
 	assert.Equal(t, uint64(7), progress[0].Rows)
 	assert.NotZero(t, progress[0].Bytes)
 	assert.Zero(t, progress[0].WroteRows)
+
+	// the server-info query of a new connection reports nothing to the query that dials it
+	fresh, err := GetNativeConnection(t, clickhouse.HTTP, nil, nil, nil)
+	require.NoError(t, err)
+	progress = nil
+	require.NoError(t, fresh.Exec(clickhouse.Context(ctx, record), "INSERT INTO test_http_summary SELECT number FROM numbers(3)"))
+	require.Len(t, progress, 1)
+	assert.Equal(t, uint64(3), progress[0].WroteRows)
 }

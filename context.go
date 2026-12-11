@@ -232,7 +232,8 @@ func ignoreExternalTables() QueryOption {
 // HTTP server-info handshake: settings, parameters, the query id, external
 // tables and the user location. quota_key is a query parameter, not a header,
 // and initial_user is sent only on the native protocol, so those are dropped
-// too. The JWT stays. dial uses the first query's context, and HTTPS copies
+// too. The progress callback is dropped, so the handshake's
+// X-ClickHouse-Summary does not reach the caller's query. The JWT stays. dial uses the first query's context, and HTTPS copies
 // QueryOptions.jwt into Authorization; without a connection GetJWT, dropping
 // it makes the handshake fail. The settings map stays empty.
 func contextWithoutQueryOptions(parent context.Context) context.Context {
@@ -248,6 +249,7 @@ func contextWithoutQueryOptions(parent context.Context) context.Context {
 		opt.userLocation = nil
 		opt.quotaKey = ""
 		opt.initialUser = ""
+		opt.events.progress = nil
 	}
 	return context.WithValue(parent, _contextOptionKey, opt)
 }
