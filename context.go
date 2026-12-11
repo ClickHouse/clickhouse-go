@@ -227,15 +227,23 @@ func ignoreExternalTables() QueryOption {
 	}
 }
 
+func ignoreProgress() QueryOption {
+	return func(o *QueryOptions) error {
+		o.events.progress = nil
+		return nil
+	}
+}
+
 // contextWithoutQueryOptions returns a child of parent that keeps the parent's
 // cancellation and deadline but drops the per-query fields that change the
 // HTTP server-info handshake: settings, parameters, the query id, external
 // tables and the user location. quota_key is a query parameter, not a header,
 // and initial_user is sent only on the native protocol, so those are dropped
 // too. The progress callback is dropped, so the handshake's
-// X-ClickHouse-Summary does not reach the caller's query. The JWT stays. dial uses the first query's context, and HTTPS copies
-// QueryOptions.jwt into Authorization; without a connection GetJWT, dropping
-// it makes the handshake fail. The settings map stays empty.
+// X-ClickHouse-Summary does not reach the caller's query. The JWT stays. dial
+// uses the first query's context, and HTTPS copies QueryOptions.jwt into
+// Authorization; without a connection GetJWT, dropping it makes the handshake
+// fail. The settings map stays empty.
 func contextWithoutQueryOptions(parent context.Context) context.Context {
 	opt := QueryOptions{
 		settings: make(Settings),

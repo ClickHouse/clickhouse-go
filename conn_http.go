@@ -689,7 +689,7 @@ func (h *httpConnect) sendStreamQuery(ctx context.Context, r io.Reader, options 
 	if err != nil {
 		return nil, err
 	}
-
+	h.reportSummary(res.Header, options)
 	return res, nil
 }
 

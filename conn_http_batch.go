@@ -15,7 +15,8 @@ import (
 
 func fetchColumnNamesAndTypesForInsert(h *httpConnect, release nativeTransportRelease, ctx context.Context, tableName string, requestedColumnNames []string) ([]ColumnNameAndType, error) {
 	describeTableQuery := fmt.Sprintf("DESCRIBE TABLE %s", tableName)
-	r, err := h.query(ctx, release, describeTableQuery)
+	// The summary of DESCRIBE TABLE is not the INSERT's, so it does not go to the caller's progress callback.
+	r, err := h.query(Context(ctx, ignoreProgress()), release, describeTableQuery)
 	if err != nil {
 		return nil, err
 	}

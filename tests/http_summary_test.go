@@ -2,6 +2,7 @@ package tests
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -46,6 +47,24 @@ func TestHTTPSummaryProgress(t *testing.T) {
 	assert.Equal(t, uint64(7), progress[0].Rows)
 	assert.NotZero(t, progress[0].Bytes)
 	assert.Zero(t, progress[0].WroteRows)
+
+	// a batch reports its INSERT once, and not the DESCRIBE TABLE that prepares it
+	progress = nil
+	batch, err := conn.PrepareBatch(clickhouse.Context(ctx, record), "INSERT INTO test_http_summary")
+	require.NoError(t, err)
+	for n := range uint64(5) {
+		require.NoError(t, batch.Append(n))
+	}
+	require.NoError(t, batch.Send())
+	require.Len(t, progress, 1)
+	assert.Equal(t, uint64(5), progress[0].WroteRows)
+	assert.NotZero(t, progress[0].WroteBytes)
+
+	progress = nil
+	require.NoError(t, conn.InsertFormat(clickhouse.Context(ctx, record), "CSV", "INSERT INTO test_http_summary", strings.NewReader("1\n2\n3\n4\n")))
+	require.Len(t, progress, 1)
+	assert.Equal(t, uint64(4), progress[0].WroteRows)
+	assert.NotZero(t, progress[0].WroteBytes)
 
 	// the server-info query of a new connection reports nothing to the query that dials it
 	fresh, err := GetNativeConnection(t, clickhouse.HTTP, nil, nil, nil)
