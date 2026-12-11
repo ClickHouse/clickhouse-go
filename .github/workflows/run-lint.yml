@@ -10,6 +10,10 @@ on:
   pull_request:
     branches:
       - main
+  # Daily run on `main`, so that a failure is seen also on a day with no push.
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
 
 jobs:
   lint:
