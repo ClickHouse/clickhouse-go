@@ -2,7 +2,9 @@ package column
 
 import (
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -736,4 +738,96 @@ func TestJSONAppendRejectsNonSlice(t *testing.T) {
 				"Append is columnar — single values must be an error, not a silent 0-row success")
 		})
 	}
+}
+
+// jsonTextValuer is a driver.Valuer that returns nil for an empty string.
+type jsonTextValuer string
+
+func (j jsonTextValuer) Value() (driver.Value, error) {
+	if j == "" {
+		return nil, nil
+	}
+	return string(j), nil
+}
+
+// failingValuer is a driver.Valuer that returns an error.
+type failingValuer string
+
+func (failingValuer) Value() (driver.Value, error) {
+	return nil, errors.New("value failed")
+}
+
+func newTestNullableJSONColumn(t *testing.T) *Nullable {
+	t.Helper()
+	col, err := Type("Nullable(JSON)").Column("test", &ServerContext{})
+	require.NoError(t, err)
+	nullable, ok := col.(*Nullable)
+	require.True(t, ok, "Nullable(JSON) must parse to *Nullable, got %T", col)
+	return nullable
+}
+
+// TestJSONValuerReturningNilIsNull verifies that a driver.Valuer that returns nil
+// is written as the JSON literal "null", not as "" that the server cannot parse.
+// See https://github.com/ClickHouse/clickhouse-go/issues/2222.
+func TestJSONValuerReturningNilIsNull(t *testing.T) {
+	const doc = `{"a":13}`
+
+	t.Run("JSON AppendRow", func(t *testing.T) {
+		col := newTestJSONColumn(t)
+		// a NULL first row also latches string serialization
+		for _, v := range []any{jsonTextValuer(""), jsonTextValuer(doc), jsonTextValuer("")} {
+			require.NoError(t, col.AppendRow(v))
+		}
+		require.Equal(t, JSONStringSerializationVersion, col.serializationVersion)
+		require.Equal(t, 3, col.Rows())
+		assert.Equal(t, "null", col.jsonStrings.Row(0, false))
+		assert.Equal(t, doc, col.jsonStrings.Row(1, false))
+		assert.Equal(t, "null", col.jsonStrings.Row(2, false))
+	})
+
+	t.Run("Nullable(JSON) AppendRow", func(t *testing.T) {
+		col := newTestNullableJSONColumn(t)
+		rows := []struct {
+			value any
+			null  uint8
+			text  string
+		}{
+			{jsonTextValuer(doc), 0, doc},
+			{jsonTextValuer(""), 1, "null"},
+			{nil, 1, "null"},
+			// Value() on a nil pointer would panic
+			{(*jsonTextValuer)(nil), 1, "null"},
+		}
+		for _, row := range rows {
+			require.NoError(t, col.AppendRow(row.value))
+		}
+		require.Equal(t, len(rows), col.Rows())
+		base, ok := col.base.(*JSON)
+		require.True(t, ok, "base of Nullable(JSON) must be *JSON, got %T", col.base)
+		require.Equal(t, len(rows), base.jsonStrings.Rows())
+		for i, row := range rows {
+			assert.Equal(t, row.null, col.nulls.Row(i), "null map of row %d", i)
+			assert.Equal(t, row.text, base.jsonStrings.Row(i, false), "text of row %d", i)
+		}
+	})
+
+	t.Run("JSON Append in string serialization", func(t *testing.T) {
+		col := newTestJSONColumn(t)
+		require.NoError(t, col.AppendRow(doc))
+		nulls, err := col.Append([]jsonTextValuer{doc, ""})
+		require.NoError(t, err)
+		assert.Equal(t, []uint8{0, 1}, nulls)
+		require.Equal(t, 3, col.Rows())
+		assert.Equal(t, doc, col.jsonStrings.Row(1, false))
+		assert.Equal(t, "null", col.jsonStrings.Row(2, false))
+	})
+
+	t.Run("Value error is returned", func(t *testing.T) {
+		col := newTestJSONColumn(t)
+		require.Error(t, col.AppendRow(failingValuer("")))
+		assert.Equal(t, 0, col.jsonStrings.Rows())
+
+		nullable := newTestNullableJSONColumn(t)
+		require.ErrorContains(t, nullable.AppendRow(failingValuer("")), "value failed")
+	})
 }
