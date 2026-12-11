@@ -228,7 +228,13 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 		waitEndOfQuery:  settingEnabled(opt.Settings, "wait_end_of_query"),
 	}
 
-	handshake, err := conn.queryHello(ctx, func(nativeTransport, error) {})
+	// The server hello is part of connecting, so it gets DialTimeout for this
+	// address, as the native handshake does. Without it, an address that
+	// accepts the connection and never answers holds the caller until the
+	// caller's own deadline or ReadTimeout, with no time left for the next one.
+	helloCtx, cancelHello := context.WithTimeout(ctx, opt.DialTimeout)
+	defer cancelHello()
+	handshake, err := conn.queryHello(helloCtx, func(nativeTransport, error) {})
 	if err != nil {
 		return nil, fmt.Errorf("failed to query server hello: %w", err)
 	}
