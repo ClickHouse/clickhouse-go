@@ -14,7 +14,11 @@ func QBit() error {
 	if err != nil {
 		return err
 	}
-	if !CheckMinServerVersion(conn, 25, 10, 0) {
+	ok, err := CheckMinServerVersion(conn, 25, 10, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		fmt.Print("unsupported clickhouse version for QBit type")
 		return nil
 	}

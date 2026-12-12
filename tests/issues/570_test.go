@@ -35,7 +35,8 @@ func TestIssue570(t *testing.T) {
 	// using ParseDNS - defaults shouldn't be set for maxOpenConnections etc
 	options, err := clickhouse.ParseDSN(dsn)
 	assert.NoError(t, err)
-	conn := clickhouse_std_tests.GetConnectionWithOptions(options)
+	conn, err := clickhouse_std_tests.GetConnectionWithOptions(options)
+	require.NoError(t, err)
 	conn.SetMaxOpenConns(5)
 	conn.SetMaxIdleConns(10)
 	assert.NoError(t, conn.Ping())
@@ -55,7 +56,8 @@ func TestIssue570(t *testing.T) {
 		DialTimeout: time.Second,
 		TLS:         tlsConfig,
 	}
-	conn = clickhouse_std_tests.GetConnectionWithOptions(options)
+	conn, err = clickhouse_std_tests.GetConnectionWithOptions(options)
+	require.NoError(t, err)
 	assert.NoError(t, conn.Ping())
 
 	// check we can open with a DSN

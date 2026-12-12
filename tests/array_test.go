@@ -220,6 +220,7 @@ func TestColumnarArray(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE test_array (

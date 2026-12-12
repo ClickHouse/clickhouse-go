@@ -24,7 +24,7 @@ func TestQueryParameters(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { client.Close() })
 
-	if !CheckMinServerServerVersion(client, 22, 8, 0) {
+	if !CheckMinServerServerVersion(t, client, 22, 8, 0) {
 		t.Skip(fmt.Errorf("unsupported clickhouse version"))
 		return
 	}

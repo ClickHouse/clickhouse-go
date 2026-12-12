@@ -33,7 +33,11 @@ func UseContext() error {
 	if err != nil {
 		return err
 	}
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 6, 1) {
+	ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 22, 6, 1)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 	// we can use context to pass settings to a specific API call

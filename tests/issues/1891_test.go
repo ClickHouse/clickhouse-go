@@ -24,7 +24,7 @@ func TestIssue1891_ArrayBoolQueryParameter(t *testing.T) {
 		require.NoError(t, err)
 		defer conn.Close()
 
-		if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 8, 0) {
+		if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 8, 0) {
 			t.Skip("server-side query parameters require ClickHouse 22.8+")
 		}
 

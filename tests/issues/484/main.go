@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -9,7 +10,7 @@ import (
 )
 
 func main() {
-	conn := clickhouse_tests.GetConnectionWithOptions(&clickhouse.Options{
+	conn, err := clickhouse_tests.GetConnectionWithOptions(&clickhouse.Options{
 		Addr: []string{"127.0.0.1:9000"},
 		Auth: clickhouse.Auth{
 			Database: "default",
@@ -25,6 +26,10 @@ func main() {
 		},
 		//Debug: true,
 	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "0: %v\n", err)
+		os.Exit(1)
+	}
 	if err := conn.Ping(); err != nil {
 		fmt.Printf("1: %v\n", err)
 	}

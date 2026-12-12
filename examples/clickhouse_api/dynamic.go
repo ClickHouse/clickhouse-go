@@ -17,7 +17,11 @@ func DynamicExample() error {
 		return err
 	}
 
-	if !CheckMinServerVersion(conn, 25, 6, 0) {
+	ok, err := CheckMinServerVersion(conn, 25, 6, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		fmt.Print("unsupported clickhouse version for Dynamic type")
 		return nil
 	}

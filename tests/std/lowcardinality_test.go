@@ -25,7 +25,7 @@ func TestStdLowCardinality(t *testing.T) {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetStdDSNConnection(protocol, useSSL, nil)
 			require.NoError(t, err)
-			if !CheckMinServerVersion(conn, 19, 11, 0) {
+			if !CheckMinServerVersion(t, conn, 19, 11, 0) {
 				t.Skip(fmt.Errorf("unsupported clickhouse version"))
 				return
 			}

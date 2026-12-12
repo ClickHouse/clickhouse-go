@@ -53,7 +53,7 @@ func TestIssue2073_QuotedNamesInCompositeTypes(t *testing.T) {
 			conn, err := clickhouse_tests.GetConnection("issues", t, protocol, settings, nil, nil)
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, conn.Close()) })
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 4, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 24, 4, 0) {
 				t.Skip("unsupported clickhouse version for Variant type")
 			}
 			ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
@@ -173,7 +173,7 @@ func TestIssue2073_CompositeRoundTrips(t *testing.T) {
 				},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					if tc.needsVariant && !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 4, 0) {
+					if tc.needsVariant && !clickhouse_tests.CheckMinServerServerVersion(t, conn, 24, 4, 0) {
 						t.Skip("unsupported clickhouse version for Variant type")
 					}
 					ctx := context.Background()

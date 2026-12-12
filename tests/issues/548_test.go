@@ -7,7 +7,7 @@ import (
 
 	clickhouse_tests "github.com/ClickHouse/clickhouse-go/v2/tests"
 
-	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 )
@@ -19,7 +19,7 @@ func TestIssue548(t *testing.T) {
 		})
 	)
 
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	// give it plenty of time before we conclusively assume deadlock
 	timeout := time.After(5 * time.Second)
 	done := make(chan bool)

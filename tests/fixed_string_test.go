@@ -451,7 +451,7 @@ func TestFixedStringFromDriverValuerType(t *testing.T) {
 
 		require.NoError(t, err)
 		require.NoError(t, conn.Ping(ctx))
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -510,7 +510,7 @@ func TestFixedStringFromDriverValuerTypeNonStdReturn(t *testing.T) {
 
 		require.NoError(t, err)
 		require.NoError(t, conn.Ping(ctx))
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

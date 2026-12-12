@@ -20,6 +20,7 @@ func Test990(t *testing.T) {
 	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	require.NoError(t, err)
 	conn, err := clickhouse_std_tests.GetDSNConnection("issues", clickhouse.HTTP, useSSL, nil)
+	require.NoError(t, err)
 
 	for i := 0; i < 10; i++ {
 		externalTableNameA, externalTableNameB := fmt.Sprintf("external_table_%v_a", i), fmt.Sprintf("external_table_%v_b", i)

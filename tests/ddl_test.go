@@ -18,7 +18,7 @@ func TestQuotedDDL(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		require.NoError(t, conn.Ping(ctx))
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

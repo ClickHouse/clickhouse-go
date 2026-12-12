@@ -27,7 +27,7 @@ func TestStdConnClose(t *testing.T) {
 		port = env.SslPort
 		tlsConfig = &tls.Config{}
 	}
-	conn := GetConnectionWithOptions(&clickhouse.Options{
+	conn, err := GetConnectionWithOptions(&clickhouse.Options{
 		Addr: []string{fmt.Sprintf("%s:%d", env.Host, port)},
 		Auth: clickhouse.Auth{
 			Database: "default",
@@ -43,6 +43,7 @@ func TestStdConnClose(t *testing.T) {
 		},
 		TLS: tlsConfig,
 	})
+	require.NoError(t, err)
 	require.NoError(t, conn.Ping())
 	var one int
 	require.NoError(t, conn.QueryRow("SELECT 1").Scan(&one))
