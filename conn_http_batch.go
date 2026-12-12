@@ -244,22 +244,34 @@ func (b *httpBatch) Send() (err error) {
 		b.conn.applyNativeCompressionSettings(options.settings, true)
 	}
 
+	// Encode before starting the request, so that an encode error fails Send
+	// instead of reaching the server as an empty body that inserts nothing.
+	b.conn.buffer.Reset()
+	if err := b.conn.writeData(b.block); err != nil {
+		return fmt.Errorf("batch: %w", err)
+	}
+
 	compressionWriter := b.conn.compressionPool.Get()
-	defer b.conn.compressionPool.Put(compressionWriter)
 	pipeReader, pipeWriter := io.Pipe()
 	connWriter := compressionWriter.reset(pipeWriter)
 
+	done := make(chan struct{})
 	go func() {
-		var err error
-		defer pipeWriter.CloseWithError(err)
-		defer connWriter.Close()
-		b.conn.buffer.Reset()
-		if err = b.conn.writeData(b.block); err != nil {
-			return
+		defer close(done)
+		_, err := connWriter.Write(b.conn.buffer.Buf)
+		if err == nil {
+			// Without HTTP compression connWriter is pipeWriter.
+			err = connWriter.Close()
 		}
-		if _, err = connWriter.Write(b.conn.buffer.Buf); err != nil {
-			return
-		}
+		pipeWriter.CloseWithError(err)
+	}()
+	// The goroutine reads the connection buffer and uses compressionWriter,
+	// so wait for it before they go back to their pools. Closing pipeReader
+	// unblocks a write that the HTTP client is no longer reading.
+	defer func() {
+		pipeReader.CloseWithError(io.ErrClosedPipe)
+		<-done
+		b.conn.compressionPool.Put(compressionWriter)
 	}()
 
 	options.settings["query"] = b.query

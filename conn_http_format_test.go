@@ -202,6 +202,31 @@ func TestInsertFormatInBandExceptionOn200(t *testing.T) {
 	require.Error(t, relErr, "connection must be released with the error")
 }
 
+func TestInsertFormatExceptionHeaderOn200(t *testing.T) {
+	// With send_progress_in_http_headers=1 the server can send the 200 status
+	// before the insert fails. It then reports the failure in the exception
+	// code header, with a plain-text body.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set(exceptionCodeHeader, "469")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("Code: 469. DB::Exception: Constraint `c` for table default.t is violated at row 2. (VIOLATED_CONSTRAINT) (version 26.11.14.9 (official build))\n"))
+	}))
+	defer srv.Close()
+
+	h := newTestHTTPConnect(t, srv.URL)
+	var relErr error
+	err := h.insertFormat(context.Background(),
+		func(_ nativeTransport, e error) { relErr = e },
+		"CSV", "INSERT INTO t (a)", strings.NewReader("1\n200\n"))
+	require.Error(t, err)
+	var ex *Exception
+	require.ErrorAs(t, err, &ex)
+	assert.Equal(t, int32(469), ex.Code)
+	assert.Equal(t, "VIOLATED_CONSTRAINT", ex.CodeName)
+	require.Error(t, relErr, "connection must be released with the error")
+}
+
 func TestInsertFormatBadStatementReleasesHealthy(t *testing.T) {
 	// A malformed INSERT is a caller mistake caught client-side: the never-
 	// used connection must go back to the pool, not be closed as broken.
