@@ -1351,3 +1351,150 @@ func TestBindDuration_Time64Precision(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "SELECT map('a', '00:00:01.123')", q)
 }
+
+func TestFormatTimeDSTRepeatedHour(t *testing.T) {
+	berlin, err := time.LoadLocation("Europe/Berlin")
+	require.NoError(t, err)
+	newYork, err := time.LoadLocation("America/New_York")
+	require.NoError(t, err)
+	lordHowe, err := time.LoadLocation("Australia/Lord_Howe")
+	require.NoError(t, err)
+
+	// Europe/Berlin falls back on 2024-10-27 at 01:00:00 UTC (+02:00 -> +01:00).
+	berlinFirst := time.Date(2024, 10, 27, 0, 30, 0, 123456789, time.UTC).In(berlin)
+	berlinSecondStart := time.Date(2024, 10, 27, 1, 0, 0, 0, time.UTC).In(berlin)
+	berlinSecond := time.Date(2024, 10, 27, 1, 30, 0, 123456789, time.UTC).In(berlin)
+	berlinSecondEnd := time.Date(2024, 10, 27, 1, 59, 59, 999999999, time.UTC).In(berlin)
+	berlinAfter := time.Date(2024, 10, 27, 2, 0, 0, 0, time.UTC).In(berlin)
+
+	// America/New_York falls back on 2024-11-03 at 06:00:00 UTC (-04:00 -> -05:00).
+	nyFirst := time.Date(2024, 11, 3, 5, 30, 0, 0, time.UTC).In(newYork)
+	nySecond := time.Date(2024, 11, 3, 6, 30, 0, 0, time.UTC).In(newYork)
+
+	// Australia/Lord_Howe falls back by 30 minutes on 2024-04-06 at 15:00:00 UTC (+11:00 -> +10:30).
+	lhFirst := time.Date(2024, 4, 6, 14, 45, 0, 0, time.UTC).In(lordHowe)
+	lhSecond := time.Date(2024, 4, 6, 15, 15, 0, 0, time.UTC).In(lordHowe)
+	lhAfter := time.Date(2024, 4, 6, 15, 30, 0, 0, time.UTC).In(lordHowe)
+
+	cases := []struct {
+		name     string
+		serverTZ *time.Location
+		scale    TimeUnit
+		value    time.Time
+		expected string
+	}{
+		{
+			name:     "berlin first occurrence seconds",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    berlinFirst,
+			expected: "toDateTime('2024-10-27 02:30:00', 'Europe/Berlin')",
+		},
+		{
+			name:     "berlin second occurrence start seconds",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    berlinSecondStart,
+			expected: "toDateTime(1729990800, 'Europe/Berlin')",
+		},
+		{
+			name:     "berlin second occurrence seconds",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    berlinSecond,
+			expected: "toDateTime(1729992600, 'Europe/Berlin')",
+		},
+		{
+			name:     "berlin second occurrence end seconds",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    berlinSecondEnd,
+			expected: "toDateTime(1729994399, 'Europe/Berlin')",
+		},
+		{
+			name:     "berlin after repeated hour seconds",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    berlinAfter,
+			expected: "toDateTime('2024-10-27 03:00:00', 'Europe/Berlin')",
+		},
+		{
+			name:     "berlin second occurrence milliseconds",
+			serverTZ: time.UTC,
+			scale:    MilliSeconds,
+			value:    berlinSecond,
+			expected: "fromUnixTimestamp64Milli(1729992600123, 'Europe/Berlin')",
+		},
+		{
+			name:     "berlin second occurrence microseconds",
+			serverTZ: time.UTC,
+			scale:    MicroSeconds,
+			value:    berlinSecond,
+			expected: "fromUnixTimestamp64Micro(1729992600123456, 'Europe/Berlin')",
+		},
+		{
+			name:     "berlin second occurrence nanoseconds",
+			serverTZ: time.UTC,
+			scale:    NanoSeconds,
+			value:    berlinSecond,
+			expected: "fromUnixTimestamp64Nano(1729992600123456789, 'Europe/Berlin')",
+		},
+		{
+			name:     "server tz matches berlin second occurrence seconds",
+			serverTZ: berlin,
+			scale:    Seconds,
+			value:    berlinSecond,
+			expected: "toDateTime(1729992600)",
+		},
+		{
+			name:     "server tz matches berlin second occurrence milliseconds",
+			serverTZ: berlin,
+			scale:    MilliSeconds,
+			value:    berlinSecond,
+			expected: "fromUnixTimestamp64Milli(1729992600123)",
+		},
+		{
+			name:     "new york first occurrence seconds",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    nyFirst,
+			expected: "toDateTime('2024-11-03 01:30:00', 'America/New_York')",
+		},
+		{
+			name:     "new york second occurrence seconds",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    nySecond,
+			expected: "toDateTime(1730615400, 'America/New_York')",
+		},
+		{
+			name:     "lord howe 30m first occurrence",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    lhFirst,
+			expected: "toDateTime('2024-04-07 01:45:00', 'Australia/Lord_Howe')",
+		},
+		{
+			name:     "lord howe 30m second occurrence",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    lhSecond,
+			expected: "toDateTime(1712416500, 'Australia/Lord_Howe')",
+		},
+		{
+			name:     "lord howe after 30m repeated interval",
+			serverTZ: time.UTC,
+			scale:    Seconds,
+			value:    lhAfter,
+			expected: "toDateTime('2024-04-07 02:00:00', 'Australia/Lord_Howe')",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := format(tc.serverTZ, tc.scale, tc.value)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, got)
+		})
+	}
+}
