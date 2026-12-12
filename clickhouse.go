@@ -214,12 +214,19 @@ func (ch *clickhouse) Exec(ctx context.Context, query string, args ...any) error
 }
 
 func (ch *clickhouse) PrepareBatch(ctx context.Context, query string, opts ...driver.PrepareBatchOption) (driver.Batch, error) {
+	options := getPrepareBatchOptions(opts...)
+	if options.FlushIntervalRows < 0 {
+		return nil, fmt.Errorf("clickhouse: flush interval rows must not be negative: %d", options.FlushIntervalRows)
+	}
+	if options.FlushIntervalRows > 0 && options.CloseOnFlush {
+		return nil, fmt.Errorf("clickhouse: flush interval rows cannot be combined with close on flush")
+	}
 	conn, err := ch.acquire(ctx)
 	if err != nil {
 		return nil, err
 	}
 	conn.getLogger().Debug("preparing batch", slog.String("sql", query))
-	batch, err := conn.prepareBatch(ctx, ch.release, ch.acquire, query, getPrepareBatchOptions(opts...))
+	batch, err := conn.prepareBatch(ctx, ch.release, ch.acquire, query, options)
 	if err != nil {
 		return nil, err
 	}
