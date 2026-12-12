@@ -482,6 +482,19 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 			i = end
 			continue
 		}
+		// Skip ClickHouse global system variable tokens of the form "@@name" so
+		// the second "@" is not misread as a named placeholder.
+		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && query[i+1] == '@' {
+			j := i + 2
+			for j < len(query) && query[j] == '@' {
+				j++
+			}
+			for j < len(query) && isNameChar(query[j]) {
+				j++
+			}
+			i = j - 1
+			continue
+		}
 		// A named placeholder is "@" followed by at least one name character, and
 		// only counts outside of quoted identifiers, string literals and comments.
 		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) {
