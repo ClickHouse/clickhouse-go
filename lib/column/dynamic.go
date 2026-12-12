@@ -371,8 +371,8 @@ func (c *Dynamic) decodeHeader(reader *proto.Reader) error {
 		return fmt.Errorf("failed to read total types for dynamic column: %w", err)
 	}
 
-	c.columns = make([]Interface, 0, totalTypes)
-	c.columnIndexByType = make(map[string]int, totalTypes)
+	c.columns = make([]Interface, 0, countAllocHint(totalTypes))
+	c.columnIndexByType = make(map[string]int, countAllocHint(totalTypes))
 	for i := uint64(0); i < totalTypes; i++ {
 		typeName, err := reader.Str()
 		if err != nil {

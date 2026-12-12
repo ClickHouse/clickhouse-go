@@ -168,6 +168,15 @@ func (b *Block) Encode(buffer *proto.Buffer, revision uint64) (err error) {
 	return nil
 }
 
+const (
+	// maxBlockColumns is the most columns that Block.Decode accepts in one
+	// block, the limit of the server's own Native reader.
+	maxBlockColumns = 1_000_000
+	// maxBlockColumnsAllocHint caps the capacity that Block.Decode reserves
+	// for the column count of the stream before the columns are read.
+	maxBlockColumnsAllocHint = 1024
+)
+
 func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 	if revision > 0 {
 		if err := decodeBlockInfo(reader); err != nil {
@@ -190,9 +199,18 @@ func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 			Err: errors.New("more than 1 billion rows in block - suspiciously big - preventing OOM"),
 		}
 	}
-	b.Columns = make([]column.Interface, numCols)
-	b.names = make([]string, numCols)
-	for i := 0; i < int(numCols); i++ {
+	// The server's own Native reader rejects more than 1 000 000 columns
+	// ("Suspiciously many columns"). The count is untrusted, so it only caps
+	// the capacity reserved up front; the slices grow as columns are read.
+	if numCols > maxBlockColumns {
+		return &BlockError{
+			Op:  "Decode",
+			Err: fmt.Errorf("%d columns in block - more than %d is suspiciously many - preventing OOM", numCols, maxBlockColumns),
+		}
+	}
+	b.Columns = make([]column.Interface, 0, min(numCols, maxBlockColumnsAllocHint))
+	b.names = make([]string, 0, min(numCols, maxBlockColumnsAllocHint))
+	for i := uint64(0); i < numCols; i++ {
 		var (
 			columnName string
 			columnType string
@@ -239,8 +257,8 @@ func (b *Block) Decode(reader *proto.Reader, revision uint64) (err error) {
 				}
 			}
 		}
-		b.names[i] = columnName
-		b.Columns[i] = c
+		b.names = append(b.names, columnName)
+		b.Columns = append(b.Columns, c)
 	}
 	return nil
 }
