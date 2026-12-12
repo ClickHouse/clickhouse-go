@@ -1,6 +1,7 @@
 package column
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"testing"
@@ -19,6 +20,48 @@ func newTestJSONColumn(t *testing.T) *JSON {
 	col, err := (&JSON{name: "test"}).parse("JSON", sc)
 	require.NoError(t, err)
 	return col
+}
+
+func TestJSONScanTypedPathIntoAny(t *testing.T) {
+	col, err := Type("JSON(count UInt64)").Column("", &ServerContext{})
+	require.NoError(t, err)
+	require.NoError(t, col.AppendRow(map[string]uint64{"count": 13}))
+
+	var generic map[string]any
+	require.NoError(t, col.ScanRow(&generic, 0))
+	require.Equal(t, map[string]any{"count": uint64(13)}, generic)
+
+	var concrete map[string]uint64
+	require.NoError(t, col.ScanRow(&concrete, 0))
+	require.Equal(t, map[string]uint64{"count": 13}, concrete)
+}
+
+func TestJSONScanNullableTypedPathIntoAny(t *testing.T) {
+	for _, typeName := range []string{"Nullable(String)", "LowCardinality(Nullable(String))"} {
+		t.Run(typeName, func(t *testing.T) {
+			typ := Type("JSON(label " + typeName + ")")
+			sc := &ServerContext{}
+			col, err := typ.Column("", sc)
+			require.NoError(t, err)
+			require.NoError(t, col.AppendRow(map[string]any{"label": "book"}))
+			require.NoError(t, col.AppendRow(map[string]any{}))
+
+			var buf proto.Buffer
+			require.NoError(t, col.(*JSON).WriteStatePrefix(&buf))
+			col.Encode(&buf)
+			decoded, err := typ.Column("", sc)
+			require.NoError(t, err)
+			reader := proto.NewReader(bytes.NewReader(buf.Buf))
+			require.NoError(t, decoded.(*JSON).ReadStatePrefix(reader))
+			require.NoError(t, decoded.Decode(reader, 2))
+
+			var doc map[string]any
+			require.NoError(t, decoded.ScanRow(&doc, 0))
+			require.Equal(t, map[string]any{"label": "book"}, doc)
+			require.NoError(t, decoded.ScanRow(&doc, 1))
+			require.Equal(t, map[string]any{"label": nil}, doc)
+		})
+	}
 }
 
 // TestJSONAppendRowNilConsistency verifies the contract for AppendRow(nil).
