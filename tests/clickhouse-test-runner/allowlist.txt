@@ -5198,6 +5198,7 @@
 03562_short_circuit_for_and_or
 03563_coarser_minmax_indexes_first
 03565_clickhouse_smaller_indexes_first
+03565_union_all_nullptr
 03566_analyzer_single_with_scope
 03566_inconsistent_formatting_functions_codecs
 03566_low_cardinality_nan_unique
@@ -8737,6 +8738,7 @@
 05045_statistics_null_count_part_pruning
 05045_time64_or_null_zero_precision
 05045_totime_alter_payload_expression_consistency
+05045_trino_dialect_semantics
 05045_uniq_state_version_foreach_map_combinators
 05046_aggregator_array_combinator_empty_range_ubsan
 05046_cascades_aggregation_pushdown_merge_shuffle
@@ -10355,23 +10357,20 @@
 
 #-----------------------------------------------------------------------------
 # [native-session-lost-on-error] client: Native: the connection closes after any error, so the session state is lost
-#   Also after a server exception that leaves the connection usable, and
-#   after Query on a statement without a result (io.EOF). Temporary tables
-#   of the session are lost. The shim rebuilds SET and USE.
+#   This includes server exceptions after which the connection could still
+#   be used. The shim restores SET and USE. Temporary tables are lost.
 #   Reproduction:
 #     CREATE TEMPORARY TABLE t (x UInt8); SELECT throwIf(1); SELECT * FROM t
 #     -- UNKNOWN_TABLE
 #   Issue: not filed yet
-#   Tests: 11
+#   Tests: 9
 # 01286_constraints_on_default  # [native-session-lost-on-error]
 # 01732_bigint_ubsan  # [native-session-lost-on-error]
 # 01933_invalid_date  # [native-session-lost-on-error]
 # 03101_analyzer_identifiers_2  # [native-session-lost-on-error]
-# 03565_union_all_nullptr  # [native-session-lost-on-error]
 # 04064_describe_show_create_temporary_table  # [native-session-lost-on-error]
 # 04228_check_optimize_alter_temporary_scoping_100966  # [native-session-lost-on-error]
 # 04239_detach_table_on_temporary_table_103475  # [native-session-lost-on-error]
-# 05045_trino_dialect_semantics  # [native-session-lost-on-error]
 # 05257_temporary_table_limits  # [native-session-lost-on-error]
 # 05291_iceberg_optimize_explicit_metadata  # [native-session-lost-on-error]
 

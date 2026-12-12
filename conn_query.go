@@ -2,6 +2,7 @@ package clickhouse
 
 import (
 	"context"
+	"io"
 	"log/slog"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
@@ -29,6 +30,15 @@ func (c *connect) query(ctx context.Context, release nativeTransportRelease, que
 	init, err := c.firstBlock(ctx, onProcess)
 
 	if err != nil {
+		// Only bare io.EOF marks a clean end of stream. Transport errors are wrapped.
+		if err == io.EOF {
+			mapping := c.structMap
+			release(c, nil)
+			return &rows{
+				block:     &proto.Block{},
+				structMap: mapping,
+			}, nil
+		}
 		c.logger.Error("failed to get first block", slog.Any("error", err))
 		release(c, err)
 		return nil, err
