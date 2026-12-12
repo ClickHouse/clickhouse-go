@@ -123,3 +123,35 @@ func TestNullableScanRowNullErrorKeepsDestination(t *testing.T) {
 	require.Error(t, col.ScanRow(&dest, 0))
 	assert.Equal(t, int64(42), dest)
 }
+
+func TestMalformedNullableAndFixedStringTypeNames(t *testing.T) {
+	for _, name := range []string{
+		"Nullablex(Int32)",
+		"Nullable Int64(Int32)",
+		"Nullable(Int32) Int64",
+		"Nullable(Int32)x",
+		"Nullable(FixedString(4) Int64)",
+		"FixedString(4) Int64",
+		"FixedString(4)x",
+		"FixedString(4))",
+		"FixedString(x)",
+		"FixedStringx(4)",
+	} {
+		t.Run(name, func(t *testing.T) {
+			col, err := Type(name).Column("c", &ServerContext{})
+			require.Error(t, err)
+			assert.Nil(t, col)
+		})
+	}
+
+	for name, want := range map[string]Type{
+		"Nullable(Int32)":                  "Nullable(Int32)",
+		"FixedString(4)":                   "FixedString(4)",
+		"Nullable(FixedString(4))":         "Nullable(FixedString(4))",
+		"Array(Nullable(FixedString(16)))": "Array(Nullable(FixedString(16)))",
+	} {
+		col, err := Type(name).Column("c", &ServerContext{})
+		require.NoError(t, err, name)
+		assert.Equal(t, want, col.Type())
+	}
+}
