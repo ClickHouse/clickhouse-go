@@ -23,6 +23,75 @@ func (t Type) params() string {
 	}
 }
 
+// normalizeTypeName drops whitespace that ClickHouse ignores immediately before "(".
+// Space, tab, line feed, CR, and form feed count. Whitespace inside quotes stays.
+// A name that already has no such whitespace is returned unchanged.
+func normalizeTypeName(t Type) Type {
+	s := string(t)
+	var (
+		quote   byte
+		escaped bool
+		b       strings.Builder
+		changed bool
+		copied  int
+	)
+	// Classic index loop: the body moves i to skip a whitespace run.
+	// A range loop would ignore that write on the next iteration.
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if quote != 0 {
+			switch c {
+			case '\\':
+				escaped = true
+			case quote:
+				quote = 0
+			}
+			continue
+		}
+		switch c {
+		case '\'', '"', '`':
+			quote = c
+		default:
+			if !isTypeNameSpace(c) {
+				continue
+			}
+			j := i + 1
+			for j < len(s) && isTypeNameSpace(s[j]) {
+				j++
+			}
+			if j >= len(s) || s[j] != '(' {
+				i = j - 1
+				continue
+			}
+			if !changed {
+				b.Grow(len(s))
+				changed = true
+			}
+			b.WriteString(s[copied:i])
+			copied = j
+			i = j - 1
+		}
+	}
+	if !changed {
+		return t
+	}
+	b.WriteString(s[copied:])
+	return Type(b.String())
+}
+
+func isTypeNameSpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\f':
+		return true
+	default:
+		return false
+	}
+}
+
 func indexTopLevelComma(s string) int {
 	var (
 		depth   int
