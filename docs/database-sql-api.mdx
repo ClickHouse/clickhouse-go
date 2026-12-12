@@ -178,6 +178,9 @@ for i := 0; i < 10; i++ {
         return err
     }
 }
+if err := scope.Commit(); err != nil {
+    return err
+}
 rows, err := conn.Query("SELECT * FROM example")
 if err != nil {
     return err
