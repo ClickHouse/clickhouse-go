@@ -46,7 +46,7 @@ parse:
 		case strings.HasPrefix(typeStr, "Array("):
 			col.depth++
 			typeStr = strings.TrimPrefix(typeStr, "Array(")
-			typeStr = strings.TrimSuffix(typeStr, ")")
+			typeStr = strings.TrimSuffix(strings.TrimRight(typeStr, typeNameWhitespace), ")")
 		default:
 			break parse
 		}
