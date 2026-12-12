@@ -148,12 +148,15 @@ func bindQueryOrAppendParameters(paramsProtocolSupport bool, options *QueryOptio
 // declaredParamTypes maps each {name:Type} placeholder in query to its
 // declared type text. The declared type decides how a time.Time is rendered:
 // Date and Date32 parameters need a calendar date, the DateTime family keeps
-// the zone-free epoch form.
+// the zone-free epoch form. Placeholders inside comments, strings, quoted
+// identifiers, and heredocs are ignored, using the same blanking as
+// hasQueryParams, so a later {name:Type} in one of those regions cannot
+// overwrite the real declaration.
 func declaredParamTypes(query string) map[string]string {
-	matches := queryParamDeclRe.FindAllStringSubmatch(query, -1)
+	matches := queryParamDeclRe.FindAllSubmatch(blankProtectedQueryRegions(query), -1)
 	types := make(map[string]string, len(matches))
 	for _, m := range matches {
-		types[m[1]] = m[2]
+		types[string(m[1])] = string(m[2])
 	}
 	return types
 }
@@ -253,8 +256,15 @@ func hasQueryParams(query string) bool {
 	if !hasQueryParamsRe.MatchString(query) {
 		return false
 	}
-	// Blank out the protected regions and match again. Newlines are kept so
-	// the match does not span lines it could not span before.
+	return hasQueryParamsRe.Match(blankProtectedQueryRegions(query))
+}
+
+// blankProtectedQueryRegions blanks comments, string literals, quoted
+// identifiers, and heredocs. Newlines are kept so a match cannot span a line
+// it could not span before. hasQueryParams and declaredParamTypes both read
+// the blanked text, so neither treats a {name:Type} in those regions as a
+// parameter declaration.
+func blankProtectedQueryRegions(query string) []byte {
 	masked := []byte(query)
 	blank := func(from, to int) {
 		for j := from; j <= to; j++ {
@@ -277,7 +287,7 @@ func hasQueryParams(query string) bool {
 		}
 		i = end
 	}
-	return hasQueryParamsRe.Match(masked)
+	return masked
 }
 
 // isNilParamValue reports whether v is nil itself or a typed nil pointer —

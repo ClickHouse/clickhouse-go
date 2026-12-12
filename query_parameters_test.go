@@ -211,6 +211,34 @@ func TestBindQueryOrAppendParametersDateUsesValueCalendarDay(t *testing.T) {
 	assert.Equal(t, "2026-05-16", options.parameters["d"])
 }
 
+// A {name:Type} inside a string, comment, or heredoc is query text, not a
+// declaration. The real type has to win, or a Date is sent as epoch seconds
+// and a DateTime as a calendar date.
+func TestDeclaredParamTypesIgnoreProtectedRegions(t *testing.T) {
+	d := time.Date(2026, 5, 15, 0, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{"string does not override Date", "SELECT {d:Date}, '{d:DateTime}'", "2026-05-15"},
+		{"line comment does not override Date", "SELECT {d:Date} -- {d:DateTime}", "2026-05-15"},
+		{"block comment does not override Date", "SELECT {d:Date} /* {d:DateTime} */", "2026-05-15"},
+		{"heredoc does not override Date", "SELECT {d:Date}, $${d:DateTime}$$", "2026-05-15"},
+		{"hash comment does not override Date32", "SELECT {d:Date32} # {d:DateTime}", "2026-05-15"},
+		{"string does not override DateTime", "SELECT {d:DateTime}, '{d:Date}'", "1778803200"},
+		{"comment does not override DateTime", "SELECT {d:DateTime} -- {d:Date}", "1778803200"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			options := &QueryOptions{}
+			_, err := bindQueryOrAppendParameters(true, options, tc.query, time.UTC, Named("d", d))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, options.parameters["d"])
+		})
+	}
+}
+
 func TestBindQueryOrAppendParametersDateNamedDateType(t *testing.T) {
 	in := time.Date(2026, 5, 15, 13, 45, 0, 0, time.UTC)
 
