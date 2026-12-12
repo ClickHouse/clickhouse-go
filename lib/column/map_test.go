@@ -1,8 +1,11 @@
 package column
 
 import (
+	"bytes"
 	"testing"
 
+	"github.com/ClickHouse/ch-go/proto"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/chcol"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -120,4 +123,42 @@ func requireMap(t *testing.T, column Interface) *Map {
 	m, ok := column.(*Map)
 	require.True(t, ok)
 	return m
+}
+
+// https://github.com/ClickHouse/clickhouse-go/issues/2209
+func TestMapJSONScanRow(t *testing.T) {
+	sctx := &ServerContext{}
+	src, err := Type("Map(String, JSON)").Column("test", sctx)
+	require.NoError(t, err)
+
+	obj := chcol.NewJSON()
+	obj.SetValueAtPath("a", int64(7))
+	require.NoError(t, src.AppendRow(map[string]chcol.JSON{"x": *obj}))
+
+	var buf proto.Buffer
+	require.NoError(t, src.(CustomSerialization).WriteStatePrefix(&buf))
+	src.Encode(&buf)
+
+	// decode into a fresh column, as when reading a server response
+	col, err := Type("Map(String, JSON)").Column("test", sctx)
+	require.NoError(t, err)
+	reader := proto.NewReader(bytes.NewReader(buf.Buf))
+	require.NoError(t, col.(CustomSerialization).ReadStatePrefix(reader))
+	require.NoError(t, col.Decode(reader, 1))
+
+	var got map[string]chcol.JSON
+	require.NotPanics(t, func() {
+		require.NoError(t, col.ScanRow(&got, 0))
+	})
+	require.Len(t, got, 1)
+	x := got["x"]
+	val, ok := x.ValueAtPath("a")
+	require.True(t, ok)
+	v, ok := val.(chcol.Variant)
+	require.True(t, ok)
+	assert.Equal(t, int64(7), v.Any())
+
+	var row any
+	require.NotPanics(t, func() { row = col.Row(0, false) })
+	assert.IsType(t, map[string]chcol.JSON{}, row)
 }
