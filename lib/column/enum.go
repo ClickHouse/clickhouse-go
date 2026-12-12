@@ -74,6 +74,8 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 	var indexFound bool
 	var valueFound bool
 	var valueIndex = 0
+	seenNames := make(map[string]struct{})
+	seenIndexes := make(map[int]struct{})
 
 	for c := 0; c < len(src); c++ {
 		token := src[c]
@@ -138,14 +140,25 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 				valueIndex++
 			}
 
-			// if the index is out of range, return
-			if (typ == enum8Type && valueIndex > math.MaxUint8) ||
-				(typ == enum16Type && valueIndex > math.MaxUint16) {
+			// the server rejects a number outside the range of the type
+			if (typ == enum8Type && (valueIndex < math.MinInt8 || valueIndex > math.MaxInt8)) ||
+				(typ == enum16Type && (valueIndex < math.MinInt16 || valueIndex > math.MaxInt16)) {
 				return
 			}
 
+			// the server rejects duplicate names and duplicate numbers
+			name := string(foundName)
+			if _, dup := seenNames[name]; dup {
+				return
+			}
+			if _, dup := seenIndexes[valueIndex]; dup {
+				return
+			}
+			seenNames[name] = struct{}{}
+			seenIndexes[valueIndex] = struct{}{}
+
 			indexes = append(indexes, valueIndex)
-			values = append(values, string(foundName))
+			values = append(values, name)
 			indexFound = false
 			valueFound = false
 		}
