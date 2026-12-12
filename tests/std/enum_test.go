@@ -1,6 +1,7 @@
 package std
 
 import (
+	"database/sql"
 	"fmt"
 	"strconv"
 	"testing"
@@ -181,6 +182,69 @@ func TestStdEnumInsertAsInt(t *testing.T) {
 			)
 			require.Error(t, err)
 			require.Error(t, scope.Rollback()) // Errors because already rolled-back
+		})
+	}
+}
+
+func TestStdNullableEnumNilIntPointer(t *testing.T) {
+	dsns := map[string]clickhouse.Protocol{"Native": clickhouse.Native, "Http": clickhouse.HTTP}
+	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	require.NoError(t, err)
+	for name, protocol := range dsns {
+		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
+			conn, err := GetStdDSNConnection(protocol, useSSL, nil)
+			require.NoError(t, err)
+			const ddl = `
+			CREATE TABLE std_test_nullable_enum_nil_int_ptr (
+				  ID   UInt8
+				, Col1 Nullable(Enum8 ('click'   = 5,  'house' = 25))
+				, Col2 Nullable(Enum16('default' = 10, 'value' = 50))
+			) Engine MergeTree() ORDER BY tuple()
+		`
+			_, err = conn.Exec("DROP TABLE IF EXISTS std_test_nullable_enum_nil_int_ptr")
+			require.NoError(t, err)
+			defer func() {
+				conn.Exec("DROP TABLE IF EXISTS std_test_nullable_enum_nil_int_ptr")
+			}()
+			_, err = conn.Exec(ddl)
+			require.NoError(t, err)
+
+			scope, err := conn.Begin()
+			require.NoError(t, err)
+			batch, err := scope.Prepare("INSERT INTO std_test_nullable_enum_nil_int_ptr")
+			require.NoError(t, err)
+
+			v8 := int8(25)
+			v16 := int16(50)
+			_, err = batch.Exec(uint8(1), (*int8)(nil), (*int16)(nil))
+			require.NoError(t, err)
+			_, err = batch.Exec(uint8(2), &v8, &v16)
+			require.NoError(t, err)
+			require.NoError(t, scope.Commit())
+
+			rows, err := conn.Query("SELECT ID, Col1, Col2 FROM std_test_nullable_enum_nil_int_ptr ORDER BY ID")
+			require.NoError(t, err)
+			defer rows.Close()
+
+			require.True(t, rows.Next())
+			var (
+				id   uint8
+				col1 sql.NullString
+				col2 sql.NullString
+			)
+			require.NoError(t, rows.Scan(&id, &col1, &col2))
+			assert.Equal(t, uint8(1), id)
+			assert.False(t, col1.Valid)
+			assert.False(t, col2.Valid)
+
+			require.True(t, rows.Next())
+			require.NoError(t, rows.Scan(&id, &col1, &col2))
+			assert.Equal(t, uint8(2), id)
+			assert.Equal(t, sql.NullString{String: "house", Valid: true}, col1)
+			assert.Equal(t, sql.NullString{String: "value", Valid: true}, col2)
+
+			assert.False(t, rows.Next())
+			require.NoError(t, rows.Err())
 		})
 	}
 }
