@@ -514,6 +514,14 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 	return string(buf), nil
 }
 
+// minDateTime64Nano and maxDateTime64Nano are the first and last times that a
+// DateTime64(9) holds: its value is an Int64 count of nanoseconds since the
+// epoch, the same range as time.Time.UnixNano.
+var (
+	minDateTime64Nano = time.Unix(0, math.MinInt64)
+	maxDateTime64Nano = time.Unix(0, math.MaxInt64)
+)
+
 func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, error) {
 	locVal := value.Location().String()
 
@@ -533,6 +541,14 @@ func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, err
 		case MicroSeconds:
 			return fmt.Sprintf("toDateTime64('%d', 6)", value.UnixMicro()), nil
 		case NanoSeconds:
+			// UnixNano is undefined outside the int64 range: the count wraps,
+			// and the server reads the wrapped number as another time.
+			if value.Before(minDateTime64Nano) || value.After(maxDateTime64Nano) {
+				return "", fmt.Errorf("time %s is outside the DateTime64(9) range (%s to %s)",
+					value.UTC().Format(time.RFC3339Nano),
+					minDateTime64Nano.UTC().Format(time.RFC3339Nano),
+					maxDateTime64Nano.UTC().Format(time.RFC3339Nano))
+			}
 			return fmt.Sprintf("toDateTime64('%d', 9)", value.UnixNano()), nil
 		}
 	case tz.String():
