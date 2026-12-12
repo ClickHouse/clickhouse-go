@@ -27,9 +27,14 @@ func TestIssue548(t *testing.T) {
 		// should take 1s
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
-		rows, _ := conn.Query(ctx, "SELECT sleepEachRow(0.001) as Col1 FROM system.numbers LIMIT 1000 SETTINGS max_block_size=10;")
+		// signal on every exit path, so a failed query is not reported as a deadlock
+		defer func() { done <- true }()
+		rows, err := conn.Query(ctx, "SELECT sleepEachRow(0.001) as Col1 FROM system.numbers LIMIT 1000 SETTINGS max_block_size=10;")
+		if err != nil {
+			t.Errorf("query failed: %v", err)
+			return
+		}
 		rows.Close()
-		done <- true
 	}()
 
 	select {
