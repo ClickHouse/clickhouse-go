@@ -3,8 +3,10 @@ package column
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/ClickHouse/ch-go/proto"
 )
@@ -69,6 +71,9 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 	src := []byte(chType)
 
 	var bracketOpen, stringOpen bool
+	// literalBase is 16 or 2 inside a hexadecimal (x'61') or binary
+	// (b'01100001') string literal, and 0 inside a plain one.
+	var literalBase int
 
 	var foundName []byte
 	var indexFound bool
@@ -93,10 +98,18 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 		case bracketOpen && token == '\'' && !stringOpen:
 			foundName = foundName[:0]
 			stringOpen = true
+			literalBase = stringLiteralBase(src, c)
 		// close the string and capture the value
 		case token == '\'' && stringOpen:
 			stringOpen = false
 			valueFound = true
+			if literalBase != 0 {
+				decoded, ok := decodeHexOrBinLiteral(foundName, literalBase)
+				if !ok {
+					return
+				}
+				foundName = append(foundName[:0], decoded...)
+			}
 		// escape character, decode the character that follows it
 		case token == '\\' && stringOpen:
 			c++
@@ -119,7 +132,7 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 				c++
 			}
 
-			idx, err := strconv.Atoi(string(bytes.TrimSpace(src[indexStart : c+1])))
+			idx, err := parseEnumNumber(string(bytes.TrimSpace(src[indexStart : c+1])))
 			if err != nil {
 				return
 			}
@@ -158,6 +171,89 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 
 	valid = true
 	return
+}
+
+// stringLiteralBase returns 16 if the quote at src[quote] opens a hexadecimal
+// string literal (x'...' or X'...'), 2 if it opens a binary one (b'...' or
+// B'...'), and 0 otherwise. The prefix must start a token.
+func stringLiteralBase(src []byte, quote int) int {
+	if quote < 1 {
+		return 0
+	}
+	if quote >= 2 {
+		switch src[quote-2] {
+		case '(', ',', ' ', '\t', '\n', '\r':
+		default:
+			return 0
+		}
+	}
+	switch src[quote-1] {
+	case 'x', 'X':
+		return 16
+	case 'b', 'B':
+		return 2
+	}
+	return 0
+}
+
+// decodeHexOrBinLiteral returns the bytes of the digits of a hexadecimal
+// (base 16, two digits for each byte) or binary (base 2, eight digits for each
+// byte) string literal, as the server reads them. It reports false if a digit
+// is not valid or if the digits do not make whole bytes, which the server
+// rejects too.
+func decodeHexOrBinLiteral(digits []byte, base int) ([]byte, bool) {
+	width := 2
+	if base == 2 {
+		width = 8
+	}
+	if len(digits)%width != 0 {
+		return nil, false
+	}
+	out := make([]byte, 0, len(digits)/width)
+	for i := 0; i < len(digits); i += width {
+		b, err := strconv.ParseUint(string(digits[i:i+width]), base, 8)
+		if err != nil {
+			return nil, false
+		}
+		out = append(out, byte(b))
+	}
+	return out, true
+}
+
+// parseEnumNumber parses the number of an Enum member as the server does: an
+// optional sign, then decimal digits, a 0x or 0X prefix and hexadecimal
+// digits, or a 0b or 0B prefix and binary digits. An underscore may separate
+// two decimal digits (1_000). A leading zero does not mean octal: 010 is ten.
+func parseEnumNumber(s string) (int, error) {
+	digits, sign := s, ""
+	if len(digits) > 0 && (digits[0] == '+' || digits[0] == '-') {
+		digits, sign = digits[1:], digits[:1]
+	}
+	base := 10
+	if len(digits) > 2 && digits[0] == '0' {
+		switch digits[1] {
+		case 'x', 'X':
+			base, digits = 16, digits[2:]
+		case 'b', 'B':
+			base, digits = 2, digits[2:]
+		}
+	}
+	if strings.Contains(digits, "_") {
+		for i := 0; i < len(digits); i++ {
+			if digits[i] == '_' && (base != 10 || i == 0 || i == len(digits)-1 || digits[i-1] == '_') {
+				return 0, fmt.Errorf("invalid Enum number %q", s)
+			}
+		}
+		digits = strings.ReplaceAll(digits, "_", "")
+	}
+	if digits == "" || digits[0] == '+' || digits[0] == '-' {
+		return 0, fmt.Errorf("invalid Enum number %q", s)
+	}
+	n, err := strconv.ParseInt(sign+digits, base, strconv.IntSize)
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
 }
 
 // unescapeEnumChar returns the character that the escape sequence \c stands

@@ -2,9 +2,11 @@ package column
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestExtractEnumNamedValues(t *testing.T) {
@@ -280,4 +282,74 @@ func createValidEnumsRange(min, max int) []int {
 		resultRange = append(resultRange, i)
 	}
 	return resultRange
+}
+
+// TestExtractEnumNamedValuesLiterals checks the string and number literals
+// that the server accepts in an Enum type name besides 'label' and decimal
+// numbers: hexadecimal and binary string labels, and hexadecimal, binary and
+// underscore-separated numbers (#2251).
+func TestExtractEnumNamedValuesLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		chType string
+		want   map[int]string
+	}{
+		{"Enum8(x'61' = 5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
+		{"Enum8(X'61' = 5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
+		{"Enum8(b'01100001' = 5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
+		{"Enum8(B'0110000101100010' = 5)", map[int]string{5: "ab"}},
+		{"Enum8('b' = 6,x'6869')", map[int]string{6: "b", 7: "hi"}},
+		{"Enum8('a' = 0x5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
+		{"Enum8('a' = 0X5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
+		{"Enum8('a' = -0x5, 'b' = 6)", map[int]string{-5: "a", 6: "b"}},
+		{"Enum8('a' = 0b101, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
+		{"Enum8('a' = 1_0, 'b' = 6)", map[int]string{10: "a", 6: "b"}},
+		{"Enum16(x'61' = 0x3E8, 'b' = 6)", map[int]string{1000: "a", 6: "b"}},
+		{"Enum16('a' = 1_000)", map[int]string{1000: "a"}},
+		// Unchanged: a leading zero is decimal, a sign is allowed, and the
+		// letters x and b inside a plain label or before a plain one stay.
+		{"Enum8('a' = 010, 'b' = +5)", map[int]string{10: "a", 5: "b"}},
+		{"Enum8('x' = 1, 'abx' = 2, 'b' = 3)", map[int]string{1: "x", 2: "abx", 3: "b"}},
+	} {
+		t.Run(tc.chType, func(t *testing.T) {
+			typ, values, indexes, valid := extractEnumNamedValues(Type(tc.chType))
+			assert.True(t, valid)
+			assert.Equal(t, tc.chType[:strings.IndexByte(tc.chType, '(')], typ)
+			got := map[int]string{}
+			for i, v := range values {
+				got[indexes[i]] = v
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("append", func(t *testing.T) {
+		col, err := Type("Enum8(x'61' = 5, 'b' = 6)").Column("e", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow("a"))
+		require.Error(t, col.AppendRow("61"))
+	})
+
+	// The server rejects these too: digits that are not whole bytes, digits
+	// that are not valid, and underscores that do not separate two decimal
+	// digits.
+	for _, chType := range []string{
+		"Enum8(x'616' = 1)",
+		"Enum8(x'6g' = 1)",
+		"Enum8(b'0110000' = 1)",
+		"Enum8(b'01100002' = 1)",
+		"Enum8('a' = 0x)",
+		"Enum8('a' = 0xG)",
+		"Enum8('a' = 0b102)",
+		"Enum8('a' = 1__0)",
+		"Enum8('a' = _10)",
+		"Enum8('a' = 10_)",
+		"Enum8('a' = 0x_5)",
+		"Enum8('a' = 0xF_F)",
+		"Enum8('a' = +-5)",
+	} {
+		t.Run(chType, func(t *testing.T) {
+			_, _, _, valid := extractEnumNamedValues(Type(chType))
+			assert.False(t, valid)
+		})
+	}
 }
