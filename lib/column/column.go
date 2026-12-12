@@ -14,6 +14,71 @@ var colUnEscape = strings.NewReplacer("\\`", "`", "\\\\", "\\")
 
 type Type string
 
+// sameTypeName reports whether two type names differ at most in whitespace
+// outside quotes, e.g. "Decimal(9,2)" and "Decimal(9, 2)", or a Tuple name
+// written on one line and on several lines.
+func sameTypeName(a, b string) bool {
+	return a == b || canonicalTypeName(a) == canonicalTypeName(b)
+}
+
+func canonicalTypeName(s string) string {
+	var (
+		sb      strings.Builder
+		quote   byte
+		escaped bool
+		space   bool
+	)
+	sb.Grow(len(s))
+	for i := range len(s) {
+		c := s[i]
+		if quote != 0 {
+			sb.WriteByte(c)
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == quote:
+				quote = 0
+			}
+			continue
+		}
+		if isTypeSpace(c) {
+			space = true
+			continue
+		}
+		// A space survives only between two bytes that would otherwise run
+		// together into one token, e.g. the name and the type in "a String".
+		if space && sb.Len() > 0 && isTypeWordByte(c) && isTypeWordByte(sb.String()[sb.Len()-1]) {
+			sb.WriteByte(' ')
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+		}
+		space = false
+		sb.WriteByte(c)
+	}
+	return sb.String()
+}
+
+func isTypeSpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\f', '\v':
+		return true
+	}
+	return false
+}
+
+// isTypeWordByte reports whether c can be part of an identifier-like token. Quotes,
+// brackets, commas and "=" are delimiters: whitespace next to them is optional.
+func isTypeWordByte(c byte) bool {
+	switch c {
+	case '(', ')', ',', '=', '\'', '"', '`':
+		return false
+	}
+	return !isTypeSpace(c)
+}
+
 func (t Type) params() string {
 	switch start, end := strings.Index(string(t), "("), strings.LastIndex(string(t), ")"); {
 	case len(t) == 0, start <= 0, end <= 0, end < start:
