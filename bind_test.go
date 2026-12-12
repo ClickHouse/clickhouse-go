@@ -485,6 +485,68 @@ func TestBindNamedUnbound(t *testing.T) {
 	require.Error(t, err)
 }
 
+// TestBindNamedAtAfterToken checks that an "@" right after a name, a dot or a
+// closing quote is not read as a placeholder: the server reads j.@a as a JSON
+// subobject and u1@localhost as an account name (#2315).
+func TestBindNamedAtAfterToken(t *testing.T) {
+	cases := []struct {
+		name     string
+		query    string
+		params   []any
+		expected string
+	}{
+		{
+			name:     "json subobject",
+			query:    "SELECT toString(j.@a), toString(@p)",
+			params:   []any{Named("p", "c")},
+			expected: "SELECT toString(j.@a), toString('c')",
+		},
+		{
+			name:     "json subobject with an arg of the same name",
+			query:    "SELECT toString(j.@a), toString(@a)",
+			params:   []any{Named("a", "c")},
+			expected: "SELECT toString(j.@a), toString('c')",
+		},
+		{
+			name:     "json subobject of a nested path",
+			query:    "SELECT j.a.@b, @p",
+			params:   []any{Named("p", 1)},
+			expected: "SELECT j.a.@b, 1",
+		},
+		{
+			name:     "unquoted host",
+			query:    "CREATE USER IF NOT EXISTS u1@localhost IDENTIFIED BY @pw",
+			params:   []any{Named("pw", "s3cret")},
+			expected: "CREATE USER IF NOT EXISTS u1@localhost IDENTIFIED BY 's3cret'",
+		},
+		{
+			name:     "quoted user name",
+			query:    "CREATE USER 'u1'@localhost, `u2`@localhost, \"u3\"@localhost IDENTIFIED BY @pw",
+			params:   []any{Named("pw", "s3cret")},
+			expected: "CREATE USER 'u1'@localhost, `u2`@localhost, \"u3\"@localhost IDENTIFIED BY 's3cret'",
+		},
+		{
+			name:     "placeholders after operators and punctuation",
+			query:    "SELECT (@a),@a, -@a, x=@a, [@a], {'k':@a}",
+			params:   []any{Named("a", 1)},
+			expected: "SELECT (1),1, -1, x=1, [1], {'k':1}",
+		},
+		{
+			name:     "placeholder at the start",
+			query:    "@a",
+			params:   []any{Named("a", 1)},
+			expected: "1",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actual, err := bind(time.UTC, tc.query, tc.params...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, actual)
+		})
+	}
+}
+
 func TestBindNamedDollar(t *testing.T) {
 	for _, name := range []string{"id$x", "$x", "id$", "a$$b", "id$1"} {
 		t.Run(name, func(t *testing.T) {

@@ -484,7 +484,10 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 		}
 		// A named placeholder is "@" followed by at least one name character, and
 		// only counts outside of quoted identifiers, string literals and comments.
-		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) {
+		// An "@" right after a name, a dot or a closing quote is part of other
+		// syntax (the JSON subobject j.@a, the account u1@localhost), not a
+		// placeholder.
+		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) && !atContinuesToken(query, i) {
 			j := i + 1
 			for j < len(query) && isNameChar(query[j]) {
 				j++
@@ -512,6 +515,27 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 		return "", fmt.Errorf("have no arg for %q param", param)
 	}
 	return string(buf), nil
+}
+
+// atContinuesToken reports whether the "@" at pos directly follows a name
+// character, a dot or a quote that closes a literal or quoted identifier. The
+// server reads such an "@" as part of the syntax around it: j.@a is the JSON
+// subobject a of j, and u1@localhost or 'u1'@localhost is an account name. A
+// placeholder never directly follows any of these. The caller only calls this
+// outside quoted text and comments, so a quote before pos closes a region.
+func atContinuesToken(query string, pos int) bool {
+	if pos == 0 {
+		return false
+	}
+	switch prev := query[pos-1]; prev {
+	case '.':
+		return true
+	case '\'', '"', '`':
+		// An escaped quote outside quoted text opens and closes nothing.
+		return !isEscaped(query, pos-1)
+	default:
+		return isNameChar(prev)
+	}
 }
 
 func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, error) {
