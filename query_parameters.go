@@ -145,6 +145,8 @@ func hasQueryParams(query string) bool {
 	if !hasQueryParamsRe.MatchString(query) {
 		return false
 	}
+	// The inline data of INSERT ... FORMAT <name> is not query text.
+	query = query[:insertDataStart(query)]
 	// Blank out the protected regions and match again. Newlines are kept so
 	// the match does not span lines it could not span before.
 	masked := []byte(query)

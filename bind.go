@@ -70,6 +70,19 @@ func bind(tz *time.Location, query string, args ...any) (string, error) {
 	if len(args) == 0 {
 		return query, nil
 	}
+	// The inline data of INSERT ... FORMAT <name> is not query text: the server
+	// stores it as written, so placeholders are only bound before it.
+	if dataStart := insertDataStart(query); dataStart < len(query) {
+		head, err := bindStatement(tz, query[:dataStart], args...)
+		if err != nil {
+			return "", err
+		}
+		return head + query[dataStart:], nil
+	}
+	return bindStatement(tz, query, args...)
+}
+
+func bindStatement(tz *time.Location, query string, args ...any) (string, error) {
 	var (
 		haveNumeric    bool
 		havePositional bool
@@ -273,6 +286,106 @@ func isNameChar(ch byte) bool {
 		(ch >= '0' && ch <= '9') ||
 		(ch >= 'a' && ch <= 'z') ||
 		(ch >= 'A' && ch <= 'Z')
+}
+
+// insertDataStart returns the offset at which the inline data of an
+// INSERT ... FORMAT <name> statement starts, right after the format name, as in
+// the server parser (ParserInsertQuery). For any other query, and for the
+// Values format, whose data the server parses like query text, it returns
+// len(query).
+//
+// The FORMAT clause is looked for at the top level, outside parentheses,
+// quotes and comments, after the table name and before any VALUES, SELECT,
+// WITH or FROM: a FORMAT that follows INTO, TABLE, FUNCTION, '.', '@', '='
+// or ',' is a name or a value, not the clause. An INSERT ... SELECT ... FROM
+// input(...) FORMAT <name> statement is not recognized, so it is bound in
+// full as before.
+func insertDataStart(query string) int {
+	start, end := nextBindToken(query, 0)
+	if !strings.EqualFold(query[start:end], "INSERT") {
+		return len(query)
+	}
+	var (
+		depth int
+		prev  = "INSERT"
+	)
+	for end < len(query) {
+		start, end = nextBindToken(query, end)
+		if start == end {
+			break
+		}
+		tok := strings.ToUpper(query[start:end])
+		switch tok {
+		case "(", "[", "{":
+			depth++
+		case ")", "]", "}":
+			if depth > 0 {
+				depth--
+			}
+		}
+		if depth > 0 {
+			continue
+		}
+		switch prev {
+		case "INTO", "TABLE", "FUNCTION", ".", "@", "=", ",":
+			// tok is a name or a value.
+		default:
+			switch tok {
+			case "VALUES", "SELECT", "WITH", "FROM", ";":
+				return len(query)
+			case "FORMAT":
+				nameStart, nameEnd := nextBindToken(query, end)
+				name := query[nameStart:nameEnd]
+				if len(name) > 2 && (name[0] == '`' || name[0] == '"') && name[len(name)-1] == name[0] {
+					name = name[1 : len(name)-1]
+				}
+				if !formatNameMatch.MatchString(name) || strings.EqualFold(name, "Values") {
+					return len(query)
+				}
+				return nameEnd
+			}
+		}
+		prev = tok
+	}
+	return len(query)
+}
+
+// nextBindToken returns the bounds of the first token of query at or after
+// pos, skipping whitespace and comments: a run of name characters, a quoted
+// string or identifier, a heredoc, or a single other byte. At the end of the
+// query it returns len(query), len(query).
+func nextBindToken(query string, pos int) (start, end int) {
+	for i := pos; i < len(query); i++ {
+		switch query[i] {
+		case ' ', '\t', '\n', '\r', '\v', '\f':
+			continue
+		}
+		if n := heredocEnd(query[i:]); n > 0 {
+			return i, i + n
+		}
+		if isNameChar(query[i]) {
+			j := i + 1
+			for j < len(query) && isNameChar(query[j]) {
+				j++
+			}
+			return i, j
+		}
+		var state bindQuoteState
+		j := state.update(query, i)
+		if !state.inProtectedContext() {
+			return i, j + 1
+		}
+		comment := state.inLineComment || state.blockComment > 0
+		for j++; j < len(query) && state.inProtectedContext(); j++ {
+			j = state.update(query, j)
+		}
+		if comment {
+			i = j - 1
+			continue
+		}
+		return i, j
+	}
+	return len(query), len(query)
 }
 
 func bindParamsFormats(query string) (haveNumeric, havePositional bool) {

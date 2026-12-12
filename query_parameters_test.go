@@ -37,6 +37,11 @@ func TestBindQueryOrAppendParameters(t *testing.T) {
 			"SELECT $t${a:b}$t$, ?", []any{42}, "SELECT $t${a:b}$t$, 42", nil},
 		{"falls back to bind when param syntax is only in a string", true, &QueryOptions{},
 			"SELECT '{a:b}', ?", []any{42}, "SELECT '{a:b}', 42", nil},
+		// Issue #2299: a {name:type} in the inline data of INSERT ... FORMAT is
+		// data, so the query goes through bind, which leaves the data as written.
+		{"falls back to bind when param syntax is only in INSERT FORMAT data", true, &QueryOptions{},
+			"INSERT INTO t SETTINGS s = @t FORMAT TSV\nbraces\tx{a:String}@t\n", []any{Named("t", "tok7")},
+			"INSERT INTO t SETTINGS s = 'tok7' FORMAT TSV\nbraces\tx{a:String}@t\n", nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +77,10 @@ func TestHasQueryParams(t *testing.T) {
 		{"split_across_regions", "SELECT '{a', ':b}'", false},
 		{"unclosed_heredoc", "SELECT $t$ {a:String}", true},
 		{"quoted_type_argument", "SELECT {d:DateTime64(3, 'UTC')}, {e:Enum8('a' = 1)}", true},
+		// #2299: the inline data of INSERT ... FORMAT is not query text.
+		{"insert_format_data", "INSERT INTO t SETTINGS s = @t FORMAT TSV\nx{a:String}\n", false},
+		{"insert_format_before_data", "INSERT INTO {t:Identifier} FORMAT TSV\nx{a:String}\n", true},
+		{"insert_values", "INSERT INTO t VALUES ({a:String})", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, hasQueryParams(tc.query))
