@@ -511,6 +511,7 @@ func (h *httpConnect) readData(reader *chproto.Reader, timezone *time.Location, 
 
 	serverContext := serverVersionToContext(h.handshake)
 	serverContext.Timezone = location
+	serverContext.OrderedMaps = h.opt.OrderedMaps
 	block := proto.Block{ServerContext: &serverContext}
 	if h.compression == CompressionLZ4 || h.compression == CompressionZSTD {
 		reader.EnableCompression()
@@ -688,7 +689,7 @@ func (h *httpConnect) sendStreamQuery(ctx context.Context, r io.Reader, options 
 	if err != nil {
 		return nil, err
 	}
-
+	h.reportSummary(res.Header, options)
 	return res, nil
 }
 
@@ -702,6 +703,7 @@ func (h *httpConnect) sendQuery(ctx context.Context, query string, options *Quer
 	if err != nil {
 		return nil, err
 	}
+	h.reportSummary(res.Header, options)
 	return res, nil
 }
 
