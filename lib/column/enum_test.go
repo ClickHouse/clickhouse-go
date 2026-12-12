@@ -183,6 +183,36 @@ func TestExtractEnumNamedValues(t *testing.T) {
 			isNotValid: true,
 		},
 		{
+			name:       "Enum8 with a number on some later members only",
+			chType:     "Enum8('a' = 1, 'b' = 3, 'c')",
+			isNotValid: true,
+		},
+		{
+			name:       "Enum8 with a number on the middle member only",
+			chType:     "Enum8('a' = 1, 'b', 'c' = 5)",
+			isNotValid: true,
+		},
+		{
+			name:       "Enum8 with a number on the last member only",
+			chType:     "Enum8('a', 'b', 'c' = 5)",
+			isNotValid: true,
+		},
+		{
+			name:       "Enum16 with a number on some later members only",
+			chType:     "Enum16('a' = 1, 'b' = 3, 'c')",
+			isNotValid: true,
+		},
+		{
+			name:         "Enum8 with a number on the first member only",
+			chType:       "Enum8('a' = 5, 'b', 'c')",
+			expectedType: "Enum8",
+			expectedValues: map[int]string{
+				5: "a",
+				6: "b",
+				7: "c",
+			},
+		},
+		{
 			name:       "Empty Enum8",
 			chType:     "Enum8()",
 			isNotValid: true,
