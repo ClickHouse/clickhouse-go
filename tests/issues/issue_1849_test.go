@@ -64,15 +64,24 @@ func runDecimal128Overflow(t *testing.T, appendValue func(decimal.Decimal) error
 	t.Helper()
 	require.NoError(t, createTable())
 
-	max := decimal.NewFromBigInt(new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 127), big.NewInt(1)), 0)
-	min := decimal.NewFromBigInt(new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), 127)), 0)
-	aboveMax := decimal.NewFromBigInt(new(big.Int).Lsh(big.NewInt(1), 127), 0)
-	belowMin := decimal.NewFromBigInt(new(big.Int).Sub(min.Coefficient(), big.NewInt(1)), 0)
+	runDecimalDigitsOverflow(t, "Decimal128", appendValue, 38)
+}
+
+// runDecimalDigitsOverflow appends the largest and smallest values of a Decimal(digits, 0)
+// column and the values just outside them: the column refuses a value with more than
+// digits digits (see issue 2218), which is a tighter bound than the storage width.
+func runDecimalDigitsOverflow(t *testing.T, columnType string, appendValue func(decimal.Decimal) error, digits int64) {
+	t.Helper()
+	limit := new(big.Int).Exp(big.NewInt(10), big.NewInt(digits), nil)
+	max := decimal.NewFromBigInt(new(big.Int).Sub(limit, big.NewInt(1)), 0)
+	min := max.Neg()
+	aboveMax := decimal.NewFromBigInt(limit, 0)
+	belowMin := aboveMax.Neg()
 
 	assert.NoError(t, appendValue(max))
 	assert.NoError(t, appendValue(min))
-	assert.ErrorContains(t, appendValue(aboveMax), "value "+aboveMax.String()+" overflows Decimal128")
-	assert.ErrorContains(t, appendValue(belowMin), "value "+belowMin.String()+" overflows Decimal128")
+	assert.ErrorContains(t, appendValue(aboveMax), "value "+aboveMax.String()+" overflows "+columnType)
+	assert.ErrorContains(t, appendValue(belowMin), "value "+belowMin.String()+" overflows "+columnType)
 }
 
 // TestDecimalSilentDataCorruption verifies that Decimal32 and Decimal64 no
@@ -91,7 +100,7 @@ func TestDecimalSilentDataCorruption(t *testing.T) {
 				}
 				defer batch.Abort()
 				return batch.Append(value)
-			}, func() error { return recreateNativeDecimalTable(conn, "test_issue_1849_decimal32", "Decimal(9, 0)") }, 31)
+			}, func() error { return recreateNativeDecimalTable(conn, "test_issue_1849_decimal32", "Decimal(9, 0)") }, 9)
 			runDecimalWidthOverflow(t, "Decimal64", func(value decimal.Decimal) error {
 				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO test_issue_1849_decimal64")
 				if err != nil {
@@ -99,32 +108,25 @@ func TestDecimalSilentDataCorruption(t *testing.T) {
 				}
 				defer batch.Abort()
 				return batch.Append(value)
-			}, func() error { return recreateNativeDecimalTable(conn, "test_issue_1849_decimal64", "Decimal(18, 0)") }, 63)
+			}, func() error { return recreateNativeDecimalTable(conn, "test_issue_1849_decimal64", "Decimal(18, 0)") }, 18)
 		})
 		t.Run("std/"+protocol.String(), func(t *testing.T) {
 			db := issue1849OpenDB(t, protocol)
 			defer db.Close()
 			runDecimalWidthOverflow(t, "Decimal32", func(value decimal.Decimal) error {
 				return issue1849InsertDecimal(db, "test_issue_1849_decimal32", value)
-			}, func() error { return recreateStdDecimalTable(db, "test_issue_1849_decimal32", "Decimal(9, 0)") }, 31)
+			}, func() error { return recreateStdDecimalTable(db, "test_issue_1849_decimal32", "Decimal(9, 0)") }, 9)
 			runDecimalWidthOverflow(t, "Decimal64", func(value decimal.Decimal) error {
 				return issue1849InsertDecimal(db, "test_issue_1849_decimal64", value)
-			}, func() error { return recreateStdDecimalTable(db, "test_issue_1849_decimal64", "Decimal(18, 0)") }, 63)
+			}, func() error { return recreateStdDecimalTable(db, "test_issue_1849_decimal64", "Decimal(18, 0)") }, 18)
 		})
 	}
 }
 
-func runDecimalWidthOverflow(t *testing.T, columnType string, appendValue func(decimal.Decimal) error, createTable func() error, bits uint) {
+func runDecimalWidthOverflow(t *testing.T, columnType string, appendValue func(decimal.Decimal) error, createTable func() error, digits int64) {
 	t.Helper()
 	require.NoError(t, createTable())
-	max := decimal.NewFromBigInt(new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), bits), big.NewInt(1)), 0)
-	min := decimal.NewFromBigInt(new(big.Int).Neg(new(big.Int).Lsh(big.NewInt(1), bits)), 0)
-	aboveMax := decimal.NewFromBigInt(new(big.Int).Lsh(big.NewInt(1), bits), 0)
-	belowMin := decimal.NewFromBigInt(new(big.Int).Sub(min.Coefficient(), big.NewInt(1)), 0)
-	assert.NoError(t, appendValue(max))
-	assert.NoError(t, appendValue(min))
-	assert.ErrorContains(t, appendValue(aboveMax), "value "+aboveMax.String()+" overflows "+columnType)
-	assert.ErrorContains(t, appendValue(belowMin), "value "+belowMin.String()+" overflows "+columnType)
+	runDecimalDigitsOverflow(t, columnType, appendValue, digits)
 }
 
 // TestBigIntOverflow verifies signed and unsigned 128/256-bit overflow checks.

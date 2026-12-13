@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math/big"
 	"reflect"
 	"strconv"
 	"strings"
@@ -21,6 +22,8 @@ type Decimal struct {
 	precision int
 	name      string
 	col       proto.Column
+	// bound is 10^precision: a scaled value must be strictly smaller in magnitude.
+	bound *big.Int
 }
 
 func (col *Decimal) Name() string {
@@ -51,6 +54,7 @@ func (col *Decimal) parse(t Type) (_ *Decimal, err error) {
 	} else if col.scale < 0 || col.scale > col.precision {
 		return nil, errors.New("wrong scale of Decimal type")
 	}
+	col.bound = new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(col.precision)), nil)
 	switch {
 	case col.precision <= 9:
 		col.col = &proto.ColDecimal32{}
@@ -62,6 +66,19 @@ func (col *Decimal) parse(t Type) (_ *Decimal, err error) {
 		col.col = &proto.ColDecimal256{}
 	}
 	return col, nil
+}
+
+func (col *Decimal) storageName() string {
+	switch col.col.(type) {
+	case *proto.ColDecimal32:
+		return "Decimal32"
+	case *proto.ColDecimal64:
+		return "Decimal64"
+	case *proto.ColDecimal128:
+		return "Decimal128"
+	default:
+		return "Decimal256"
+	}
 }
 
 func (col *Decimal) Type() Type {
@@ -258,23 +275,25 @@ func (col *Decimal) AppendRow(v any) error {
 }
 
 func (col *Decimal) append(v *decimal.Decimal) error {
+	bi := decimal.NewFromBigInt(v.Coefficient(), v.Exponent()+int32(col.scale)).BigInt()
+	// Decimal(P, S) holds values in (-10^(P-S), 10^(P-S)), so the scaled value must have
+	// at most P digits even when it fits the storage integer.
+	if bi.CmpAbs(col.bound) >= 0 {
+		return fmt.Errorf("value %s overflows %s (%s): more than %d digits", v.String(), col.storageName(), col.chType, col.precision)
+	}
+
 	switch vCol := col.col.(type) {
 	case *proto.ColDecimal32:
-		scaled := decimal.NewFromBigInt(v.Coefficient(), v.Exponent()+int32(col.scale))
-		bi := scaled.BigInt()
 		if err := bigIntFits(bi, 4, true); err != nil {
 			return fmt.Errorf("value %s overflows Decimal32 (%s): %w", v.String(), col.chType, err)
 		}
 		vCol.Append(proto.Decimal32(uint32(bi.Int64())))
 	case *proto.ColDecimal64:
-		scaled := decimal.NewFromBigInt(v.Coefficient(), v.Exponent()+int32(col.scale))
-		bi := scaled.BigInt()
 		if err := bigIntFits(bi, 8, true); err != nil {
 			return fmt.Errorf("value %s overflows Decimal64 (%s): %w", v.String(), col.chType, err)
 		}
 		vCol.Append(proto.Decimal64(uint64(bi.Int64())))
 	case *proto.ColDecimal128:
-		bi := decimal.NewFromBigInt(v.Coefficient(), v.Exponent()+int32(col.scale)).BigInt()
 		dest := make([]byte, 16)
 		if err := bigIntToRaw(dest, bi, true); err != nil {
 			return fmt.Errorf("value %s overflows Decimal128 (%s): %w", v.String(), col.chType, err)
@@ -284,7 +303,6 @@ func (col *Decimal) append(v *decimal.Decimal) error {
 			High: binary.LittleEndian.Uint64(dest[64/8 : 128/8]),
 		})
 	case *proto.ColDecimal256:
-		bi := decimal.NewFromBigInt(v.Coefficient(), v.Exponent()+int32(col.scale)).BigInt()
 		dest := make([]byte, 32)
 		if err := bigIntToRaw(dest, bi, true); err != nil {
 			return fmt.Errorf("value %s overflows Decimal256 (%s): %w", v.String(), col.chType, err)
