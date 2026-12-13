@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"fmt"
 	"io"
 	"math/big"
@@ -29,10 +30,9 @@ import (
 // with the crypto/tls defaults. A server that accepts only the hybrid
 // post-quantum group X25519MLKEM768 must get a completed handshake with that
 // group. A server that accepts only the classical X25519 must still get a
-// completed handshake, with X25519. The connection comes from Open or from
-// OpenDB, and the TLS configuration from Options.TLS or from a DSN with
-// secure=true.
+// completed handshake, with X25519.
 func TestTLSKeyExchangeGroup(t *testing.T) {
+	const dialTimeout = 5 * time.Second
 	cert, roots := newTLSTestCertificate(t)
 
 	protocols := []struct {
@@ -44,59 +44,54 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		{"native", Native, "clickhouse", serveNativeTLSHello},
 		{"http", HTTP, "https", serveHTTPTLSHello},
 	}
-	configs := []struct {
+	// Each entry point dials one connection: the TLS handshake and the server
+	// hello. The TLS configuration comes from Options.TLS or from a DSN with
+	// secure=true.
+	entryPoints := []struct {
 		name    string
-		options func(t *testing.T, protocol Protocol, dsnScheme, addr string) *Options
+		connect func(t *testing.T, protocol Protocol, dsnScheme, addr string) error
 	}{
 		{
-			name: "Options.TLS",
-			options: func(_ *testing.T, protocol Protocol, _, addr string) *Options {
-				return &Options{
-					Addr:     []string{addr},
-					Protocol: protocol,
-					TLS:      &tls.Config{RootCAs: roots},
-				}
+			name: "Open/Options.TLS",
+			connect: func(t *testing.T, protocol Protocol, _, addr string) error {
+				return connectOpen(t, &Options{
+					Addr:        []string{addr},
+					Protocol:    protocol,
+					TLS:         &tls.Config{RootCAs: roots},
+					DialTimeout: dialTimeout,
+				})
 			},
 		},
 		{
-			name: "DSN secure=true",
-			options: func(t *testing.T, _ Protocol, dsnScheme, addr string) *Options {
+			name: "Open/ParseDSN",
+			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string) error {
 				opt, err := ParseDSN(fmt.Sprintf("%s://%s?secure=true", dsnScheme, addr))
 				require.NoError(t, err)
 				require.NotNil(t, opt.TLS)
 				opt.TLS.RootCAs = roots
-				return opt
+				opt.DialTimeout = dialTimeout
+				return connectOpen(t, opt)
 			},
 		},
-	}
-	// Each connect function dials one connection: the TLS handshake and the
-	// server hello.
-	apis := []struct {
-		name    string
-		connect func(t *testing.T, opt *Options) error
-	}{
 		{
-			name: "Open",
-			connect: func(t *testing.T, opt *Options) error {
-				conn, err := Open(opt)
+			name: "OpenDB/Options.TLS",
+			connect: func(t *testing.T, protocol Protocol, _, addr string) error {
+				return connectSQL(t, OpenDB(&Options{
+					Addr:        []string{addr},
+					Protocol:    protocol,
+					TLS:         &tls.Config{RootCAs: roots},
+					DialTimeout: dialTimeout,
+				}), dialTimeout)
+			},
+		},
+		{
+			// sql.Open takes only a DSN, and a DSN cannot name a CA, so the
+			// client does not verify the certificate here.
+			name: "sql.Open/DSN",
+			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string) error {
+				db, err := sql.Open("clickhouse", fmt.Sprintf("%s://%s?secure=true&skip_verify=true&dial_timeout=%s", dsnScheme, addr, dialTimeout))
 				require.NoError(t, err)
-				t.Cleanup(func() { _ = conn.Close() })
-				_, err = conn.ServerVersion()
-				return err
-			},
-		},
-		{
-			name: "OpenDB",
-			connect: func(t *testing.T, opt *Options) error {
-				db := OpenDB(opt)
-				t.Cleanup(func() { _ = db.Close() })
-				ctx, cancel := context.WithTimeout(context.Background(), opt.DialTimeout)
-				defer cancel()
-				conn, err := db.Conn(ctx)
-				if err != nil {
-					return err
-				}
-				return conn.Close()
+				return connectSQL(t, db, dialTimeout)
 			},
 		},
 	}
@@ -109,31 +104,50 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	}
 
 	for _, p := range protocols {
-		for _, a := range apis {
-			for _, c := range configs {
-				for _, g := range groups {
-					t.Run(p.name+"/"+a.name+"/"+c.name+"/"+g.name, func(t *testing.T) {
-						addr, negotiated := p.serve(t, &tls.Config{
-							Certificates:     []tls.Certificate{cert},
-							MinVersion:       tls.VersionTLS13,
-							CurvePreferences: []tls.CurveID{g.group},
-						})
-
-						opt := c.options(t, p.protocol, p.dsnScheme, addr)
-						opt.DialTimeout = 5 * time.Second
-						require.NoError(t, a.connect(t, opt))
-
-						select {
-						case got := <-negotiated:
-							require.Equal(t, g.group, got, "negotiated %s, want %s", got, g.group)
-						case <-time.After(5 * time.Second):
-							t.Fatal("the server reported no completed TLS handshake")
-						}
+		for _, e := range entryPoints {
+			for _, g := range groups {
+				t.Run(p.name+"/"+e.name+"/"+g.name, func(t *testing.T) {
+					addr, negotiated := p.serve(t, &tls.Config{
+						Certificates:     []tls.Certificate{cert},
+						MinVersion:       tls.VersionTLS13,
+						CurvePreferences: []tls.CurveID{g.group},
 					})
-				}
+
+					require.NoError(t, e.connect(t, p.protocol, p.dsnScheme, addr))
+
+					select {
+					case got := <-negotiated:
+						require.Equal(t, g.group, got, "negotiated %s, want %s", got, g.group)
+					case <-time.After(dialTimeout):
+						t.Fatal("the server reported no completed TLS handshake")
+					}
+				})
 			}
 		}
 	}
+}
+
+// connectOpen opens a connection with the native API.
+func connectOpen(t *testing.T, opt *Options) error {
+	t.Helper()
+	conn, err := Open(opt)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = conn.ServerVersion()
+	return err
+}
+
+// connectSQL opens a connection of db.
+func connectSQL(t *testing.T, db *sql.DB, timeout time.Duration) error {
+	t.Helper()
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	return conn.Close()
 }
 
 // newTLSTestCertificate returns a self-signed server certificate for 127.0.0.1
