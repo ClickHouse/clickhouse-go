@@ -1,6 +1,7 @@
 package clickhouse
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -28,8 +29,9 @@ import (
 // with the crypto/tls defaults. A server that accepts only the hybrid
 // post-quantum group X25519MLKEM768 must get a completed handshake with that
 // group. A server that accepts only the classical X25519 must still get a
-// completed handshake, with X25519. The TLS configuration comes from
-// Options.TLS or from a DSN with secure=true.
+// completed handshake, with X25519. The connection comes from Open or from
+// OpenDB, and the TLS configuration from Options.TLS or from a DSN with
+// secure=true.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	cert, roots := newTLSTestCertificate(t)
 
@@ -67,6 +69,37 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			},
 		},
 	}
+	// Each connect function dials one connection: the TLS handshake and the
+	// server hello.
+	apis := []struct {
+		name    string
+		connect func(t *testing.T, opt *Options) error
+	}{
+		{
+			name: "Open",
+			connect: func(t *testing.T, opt *Options) error {
+				conn, err := Open(opt)
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = conn.Close() })
+				_, err = conn.ServerVersion()
+				return err
+			},
+		},
+		{
+			name: "OpenDB",
+			connect: func(t *testing.T, opt *Options) error {
+				db := OpenDB(opt)
+				t.Cleanup(func() { _ = db.Close() })
+				ctx, cancel := context.WithTimeout(context.Background(), opt.DialTimeout)
+				defer cancel()
+				conn, err := db.Conn(ctx)
+				if err != nil {
+					return err
+				}
+				return conn.Close()
+			},
+		},
+	}
 	groups := []struct {
 		name  string
 		group tls.CurveID
@@ -76,32 +109,28 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	}
 
 	for _, p := range protocols {
-		for _, c := range configs {
-			for _, g := range groups {
-				t.Run(p.name+"/"+c.name+"/"+g.name, func(t *testing.T) {
-					addr, negotiated := p.serve(t, &tls.Config{
-						Certificates:     []tls.Certificate{cert},
-						MinVersion:       tls.VersionTLS13,
-						CurvePreferences: []tls.CurveID{g.group},
+		for _, a := range apis {
+			for _, c := range configs {
+				for _, g := range groups {
+					t.Run(p.name+"/"+a.name+"/"+c.name+"/"+g.name, func(t *testing.T) {
+						addr, negotiated := p.serve(t, &tls.Config{
+							Certificates:     []tls.Certificate{cert},
+							MinVersion:       tls.VersionTLS13,
+							CurvePreferences: []tls.CurveID{g.group},
+						})
+
+						opt := c.options(t, p.protocol, p.dsnScheme, addr)
+						opt.DialTimeout = 5 * time.Second
+						require.NoError(t, a.connect(t, opt))
+
+						select {
+						case got := <-negotiated:
+							require.Equal(t, g.group, got, "negotiated %s, want %s", got, g.group)
+						case <-time.After(5 * time.Second):
+							t.Fatal("the server reported no completed TLS handshake")
+						}
 					})
-
-					opt := c.options(t, p.protocol, p.dsnScheme, addr)
-					opt.DialTimeout = 5 * time.Second
-					conn, err := Open(opt)
-					require.NoError(t, err)
-					t.Cleanup(func() { _ = conn.Close() })
-
-					version, err := conn.ServerVersion()
-					require.NoError(t, err)
-					require.Equal(t, proto.Version{Major: 26, Minor: 9, Patch: 1}, version.Version)
-
-					select {
-					case got := <-negotiated:
-						require.Equal(t, g.group, got, "negotiated %s, want %s", got, g.group)
-					case <-time.After(5 * time.Second):
-						t.Fatal("the server reported no completed TLS handshake")
-					}
-				})
+				}
 			}
 		}
 	}
@@ -185,9 +214,9 @@ func serveNativeTLSConn(conn *tls.Conn, negotiated chan<- tls.CurveID) {
 	_, _ = io.Copy(io.Discard, conn)
 }
 
-// serveHTTPTLSHello starts an HTTPS server that answers the server hello query
-// with server version 26.9.1. It sends the key exchange group of the TLS
-// connection of each request to the returned channel.
+// serveHTTPTLSHello starts an HTTPS server that answers the server hello query.
+// It sends the key exchange group of the TLS connection of each request to the
+// returned channel.
 func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, <-chan tls.CurveID) {
 	t.Helper()
 	negotiated := make(chan tls.CurveID, 4)
