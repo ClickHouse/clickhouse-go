@@ -1,7 +1,11 @@
 package clickhouse
 
 import (
+	"bytes"
+	"encoding/json"
+	"fmt"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +33,8 @@ func TestBindQueryOrAppendParameters(t *testing.T) {
 			"SELECT $1", []any{42}, "SELECT 42", nil},
 		{"falls back to bind when no args given", true, &QueryOptions{},
 			"SELECT {name:String}", nil, "SELECT {name:String}", nil},
+		{"byte array for an array parameter", true, &QueryOptions{},
+			"SELECT {p:Array(UInt8)}", []any{Named("p", [2]uint8{1, 2})}, "SELECT {p:Array(UInt8)}", Parameters{"p": "[1, 2]"}},
 		// Issue #1951: a {name:type} inside a heredoc literal is data, not a
 		// server-side parameter, so the query goes through bind.
 		{"falls back to bind when param syntax is only in a heredoc", true, &QueryOptions{},
@@ -80,6 +86,7 @@ func TestHasQueryParams(t *testing.T) {
 }
 
 func TestBindQueryOrAppendParametersNamedValue(t *testing.T) {
+	type flag bool
 	str := "hello"
 	tm := time.Unix(1700000000, 500_000_000)
 	addr := netip.MustParseAddr("10.0.0.1")
@@ -97,6 +104,11 @@ func TestBindQueryOrAppendParametersNamedValue(t *testing.T) {
 		{"time.Duration keeps its own text, not String()", 90 * time.Minute, "01:30:00"},
 		{"fmt.Stringer is sent raw and unquoted", uuid.MustParse("11111111-1111-1111-1111-111111111111"), "11111111-1111-1111-1111-111111111111"},
 		{"fmt.Stringer pointer is sent raw and unquoted", &addr, "10.0.0.1"},
+		{"reader with String method", bytes.NewBufferString("ab"), "ab"},
+		{"slice", []int{1, 2}, "[1, 2]"},
+		{"map", map[string]int{"a": 1}, "{'a':1}"},
+		{"named bool", flag(true), "true"},
+		{"nested byte array", [][2]byte{{1, 2}}, "[[1, 2]]"},
 		{"other types go through formatValue", 42, "42"},
 	}
 	for _, tc := range cases {
@@ -172,6 +184,7 @@ func TestBindQueryOrAppendParametersNamedDateValue(t *testing.T) {
 }
 
 func TestBindQueryOrAppendParametersErrors(t *testing.T) {
+	type namedBytes []byte
 	cases := []struct {
 		name  string
 		arg   any
@@ -181,14 +194,35 @@ func TestBindQueryOrAppendParametersErrors(t *testing.T) {
 		{"NamedDateValue with zero value", DateNamed("p", time.Time{}, Seconds), "SELECT {p:DateTime}", ErrInvalidValueInNamedDateValue},
 		{"NamedDateValue with empty name", DateNamed("", time.Now(), Seconds), "SELECT {p:DateTime}", ErrInvalidValueInNamedDateValue},
 		{"unsupported arg type", 42, "SELECT {p:Int32}", ErrUnsupportedQueryParameter},
+		{"reader", Named("p", strings.NewReader("ab")), "SELECT {p:String}", ErrUnsupportedQueryParameter},
+		{"nested reader", Named("p", []any{strings.NewReader("ab")}), "SELECT {p:Array(String)}", ErrUnsupportedQueryParameter},
+		{"struct", Named("p", struct{ Name string }{"ab"}), "SELECT {p:String}", ErrUnsupportedQueryParameter},
+		{"byte array", Named("p", [3]byte{'a', 'b', 'c'}), "SELECT {p:String}", ErrUnsupportedQueryParameter},
+		{"quoted array placeholder", Named("p", [2]byte{1, 2}), "SELECT '{p:Array(UInt8)}', {p:String}", ErrUnsupportedQueryParameter},
+		{"mixed parameter types", Named("p", [2]byte{1, 2}), "SELECT {p:Array(UInt8)}, {p:String}", ErrUnsupportedQueryParameter},
+		{"named byte slice", Named("p", namedBytes("ab")), "SELECT {p:String}", ErrUnsupportedQueryParameter},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			options := &QueryOptions{}
 			_, err := bindQueryOrAppendParameters(true, options, tc.query, time.UTC, tc.arg)
 			assert.ErrorIs(t, err, tc.want)
+			assert.Empty(t, options.parameters)
 		})
 	}
+}
+
+func TestQueryParameterRawMessage(t *testing.T) {
+	value := json.RawMessage(`{"a":1}`)
+	options := &QueryOptions{}
+	_, err := bindQueryOrAppendParameters(true, options, "SELECT {p:String}", time.UTC, Named("p", value))
+	// With jsonv2, json.RawMessage implements fmt.Stringer.
+	if _, ok := any(value).(fmt.Stringer); ok {
+		require.NoError(t, err)
+		assert.Equal(t, string(value), options.parameters["p"])
+		return
+	}
+	assert.ErrorIs(t, err, ErrUnsupportedQueryParameter)
 }
 
 func TestIsNilParamValue(t *testing.T) {
