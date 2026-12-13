@@ -16,6 +16,8 @@ func TestExtractNormalizedInsertQueryAndColumnsRejectsTrailingText(t *testing.T)
 		"INSERT INTO t_tail VALUES (?, ?) FORMAT ?",
 		"INSERT INTO t_tail VALUES (?, ?); SELECT 1",
 		"INSERT INTO t_tail VALUES (?, ?);;",
+		"INSERT INTO t_tail VALUES SETTINGS log_comment = ?",
+		"INSERT INTO t_tail (a, b) VALUES\nsettings log_comment = 'x'",
 	} {
 		t.Run(query, func(t *testing.T) {
 			_, _, _, err := extractNormalizedInsertQueryAndColumns(query)

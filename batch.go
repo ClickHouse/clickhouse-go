@@ -199,6 +199,10 @@ func sanitizeInsertQuery(query string) (string, error) {
 		out = append(out, c)
 	}
 
+	// A VALUES keyword with no tuple after it has nothing between it and the tail.
+	if valuesStart >= 0 && valuesEnd < 0 && depth == 0 && quote == 0 {
+		valuesEnd = valuesStart + len(valuesKeyword)
+	}
 	if valuesEnd >= 0 && !validValuesTail(out[valuesEnd:]) {
 		return "", errors.New("clickhouse: unexpected text after VALUES list, place SETTINGS before VALUES")
 	}
