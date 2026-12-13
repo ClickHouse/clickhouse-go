@@ -351,7 +351,7 @@ If additional TLS parameters are necessary the application code should set the d
 
 ### Post-quantum TLS
 
-With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. ClickHouse supports it from version 25.11 (and 25.8.23 in the 25.8 LTS release). A TLS proxy or load balancer in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. ClickHouse supports it from version 25.11 (and 25.8.23 in the 25.8 LTS release). A proxy or load balancer that ends the TLS connection in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
 
 These settings turn it off:
 

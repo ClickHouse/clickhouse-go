@@ -151,7 +151,7 @@ If additional TLS parameters are necessary, the application code should set the 
 
 ### Post-quantum TLS {#post-quantum-tls}
 
-With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. ClickHouse supports it from version 25.11 (and 25.8.23 in the 25.8 LTS release). A TLS proxy or load balancer in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. ClickHouse supports it from version 25.11 (and 25.8.23 in the 25.8 LTS release). A proxy or load balancer that ends the TLS connection in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
 
 These settings turn it off:
 
@@ -356,7 +356,7 @@ The transport is a single config switch — everything else in this guide applie
 | | TCP (Native protocol) | HTTP |
 |:---|:---|:---|
 | **Default port** | 9000 (plain), 9440 (TLS) | 8123 (plain), 8443 (TLS) |
-| **Enable** | Default — omit `Protocol` | `Protocol: clickhouse.HTTP` or use an `http://` DSN |
+| **Enable** | Default — omit `Protocol` | `Protocol: clickhouse.HTTP` or use an `http://` DSN (`https://` with `secure=true` for TLS) |
 | **Compression** | `lz4`, `zstd` | `lz4`, `zstd`, `gzip`, `deflate`, `br` |
 | **Sessions** | Built-in (always active) | Explicit — pass `session_id` as a setting |
 | **HTTP headers** | — | `HttpHeaders`, `HttpUrlPath`, `HttpMaxConnsPerHost` |
