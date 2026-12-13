@@ -139,6 +139,8 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 		Password: "",
 	},
 	TLS: &tls.Config{
+		// For local tests only: InsecureSkipVerify turns off the check of the
+		// server certificate. See TLS/SSL for a configuration with a CA.
 		InsecureSkipVerify: true,
 	},
 	Settings: clickhouse.Settings{
@@ -223,8 +225,8 @@ The following connection settings are available in both DSN strings and the `cli
 * **debug** - Enable debug output (boolean value)
 
 ### SSL/TLS Settings
-* **secure** - Establish secure connection (default: false)
-* **skip_verify** - Skip certificate verification (default: false)
+* **secure** - Establish secure connection (default: false). The default connection is plain text, with no encryption and no key exchange: set `secure=true` for a server that is not on your machine. See [TLS/SSL](#tlsssl).
+* **skip_verify** - Skip certificate verification (default: false). For local tests only.
 
 ### Client Information
 * **client_info_product** - Comma-separated list of product name and version pairs (e.g., `my_app/1.0,my_module/0.1`)
@@ -235,7 +237,7 @@ The following connection settings are available in both DSN strings and the `cli
 Example:
 
 ```sh
-clickhouse://username:password@host1:9000,host2:9000/database?dial_timeout=200ms&read_timeout=30s&max_execution_time=60
+clickhouse://username:password@host1:9440,host2:9440/database?secure=true&dial_timeout=200ms&read_timeout=30s&max_execution_time=60
 ```
 
 ### HTTP Support
@@ -268,6 +270,8 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 	Protocol:  clickhouse.HTTP,
 })
 ```
+
+These examples use plain text. To use TLS, see [HTTPS](#https).
 
 #### Proxy support
 
@@ -320,9 +324,50 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 	...
     })
 ```
-This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. If the ClickHouse server does not have a valid certificate (expired, wrong host name, not signed by a publicly recognized root Certificate Authority), InsecureSkipVerify can be set to `true`, but that is strongly discouraged.
+This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. Without `secure=true` or a `TLS` config, the connection is plain text: the data and the password are not encrypted.
+
+If the server certificate is signed by a private Certificate Authority (CA), add the CA certificate to `RootCAs`:
+
+```go
+caCert, err := os.ReadFile("CAroot.crt")
+if err != nil {
+	return err
+}
+caCertPool := x509.NewCertPool()
+if !caCertPool.AppendCertsFromPEM(caCert) {
+	return errors.New("no CA certificate found in CAroot.crt")
+}
+conn, err := clickhouse.Open(&clickhouse.Options{
+	Addr: []string{"clickhouse.example.com:9440"},
+	TLS: &tls.Config{
+		RootCAs: caCertPool,
+	},
+})
+```
+
+Set `InsecureSkipVerify: true` (or `skip_verify=true` in the DSN) only for local tests. It turns off the check of the server certificate: the client then accepts any certificate, also one from an attacker on the network path.
 
 If additional TLS parameters are necessary the application code should set the desired fields in the tls.Config struct. That can include specific cipher suites, forcing a particular TLS version (like 1.2 or 1.3), adding an internal CA certificate chain, adding a client certificate (and private key) if required by the ClickHouse server, and most of the other options that come with a more specialized security setup.
+
+### Post-quantum TLS
+
+With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3, with no setting. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. The server negotiates it from ClickHouse 25.11 (and 25.8.23 in the 25.8 LTS release). See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+Two settings turn it off:
+
+* `tls.Config.CurvePreferences`: if you set it, the client offers only the groups in the list. Include `tls.X25519MLKEM768` in the list.
+* The `GODEBUG` setting `tlsmlkem=0`.
+
+To refuse a server that does not support the hybrid key exchange, set:
+
+```go
+TLS: &tls.Config{
+	MinVersion:       tls.VersionTLS13,
+	CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+},
+```
+
+A plain text connection (the default, ports 9000 and 8123) has no key exchange and no encryption.
 
 ### Server Certificate SAN (Go)
 
@@ -335,7 +380,7 @@ tls: failed to verify certificate: x509: certificate relies on legacy Common Nam
 Fix: regenerate the **server** certificate with SANs matching how you connect (DNS and/or IP). For example:
 
 ```bash
-openssl req -newkey rsa:2048 -nodes \
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
   -subj "/CN=clickhouse" \
   -addext "subjectAltName = DNS:clickhouse.local,IP:127.0.0.1" \
   -keyout clickhouse.key -out clickhouse.csr
@@ -350,23 +395,26 @@ If you must connect to an IP address but your certificate SAN only contains a DN
 
 To connect using HTTPS either:
 
-- Use `https` in your dsn string e.g.
+- Use `https` and `secure=true` in your dsn string e.g.
 
     ```sh
-    https://host1:8443,host2:8443/database?dial_timeout=200ms&max_execution_time=60
+    https://host1:8443,host2:8443/database?secure=true&dial_timeout=200ms&max_execution_time=60
     ```
+
+    An `https` DSN without `secure=true` returns the error `https without TLS`.
 
 - Use `Protocol: clickhouse.HTTP` with a `TLS` config e.g.
 
 ```go
 conn := clickhouse.OpenDB(&clickhouse.Options{
-	Addr: []string{"127.0.0.1:8443"},
+	Addr: []string{"clickhouse.example.com:8443"},
 	Auth: clickhouse.Auth{
 		Database: "default",
 		Username: "default",
-		Password: "",
+		Password: "<password>",
 	},
-	Protocol:  clickhouse.HTTP,
+	TLS:      &tls.Config{},
+	Protocol: clickhouse.HTTP,
 })
 ```
 

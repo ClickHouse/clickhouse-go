@@ -4,6 +4,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -28,7 +29,7 @@ func ConnectSSL() error {
 	caCertPool := x509.NewCertPool()
 	successful := caCertPool.AppendCertsFromPEM(caCert)
 	if !successful {
-		return err
+		return errors.New("no CA certificate found in CAroot.crt")
 	}
 	t.RootCAs = caCertPool
 
@@ -44,6 +45,9 @@ func ConnectSSL() error {
 	return conn.Ping()
 }
 
+// ConnectDSNSSL uses skip_verify=true. Use it only for local tests: it turns
+// off the check of the server certificate. For a server certificate that a
+// private CA signed, see ConnectSSL.
 func ConnectDSNSSL() error {
 	env, err := GetStdTestEnvironment()
 	if err != nil {

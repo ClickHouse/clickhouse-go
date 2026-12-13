@@ -181,7 +181,7 @@ These methods are **not** available on the connection returned by `clickhouse.Op
 |--------|------|---------|-----------|-------------|---------------|-------------------|
 | `TLS` | `*tls.Config` | `nil` (plain text) | `secure=true`, `skip_verify=true` | TLS/SSL config. Non-nil enables TLS. Ports: Native 9000/9440, HTTP 8123/8443. | Always enable in production and ClickHouse Cloud (required). `InsecureSkipVerify: false` in production. Add custom CAs via `RootCAs`. | Wrong port: `"connection reset by peer"`. `skip_verify=true` in prod: MITM vulnerable. Expired cert: `"x509: certificate has expired"`. Wrong host: `"x509: certificate is valid for X, not Y"`. Untrusted CA: `"x509: certificate signed by unknown authority"`. HTTP DSN with `secure=true`: use `https://` scheme instead. |
 
-See [TLS](/integrations/language-clients/go/configuration#using-tls) for code examples.
+See [TLS](/integrations/language-clients/go/configuration#using-tls) for code examples. With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768`: see [Post-quantum TLS](/integrations/language-clients/go/configuration#post-quantum-tls).
 
 ---
 
@@ -409,8 +409,8 @@ batch, err := conn.PrepareBatch(ctx, "INSERT INTO table",
 | `compress` | `Compression.Method` | `?compress=lz4` |
 | `compress_level` | `Compression.Level` | `?compress_level=6` |
 | `max_compression_buffer` | `MaxCompressionBuffer` | `?max_compression_buffer=20971520` |
-| `secure` | `TLS` | `?secure=true` |
-| `skip_verify` | `TLS.InsecureSkipVerify` | `?skip_verify=true` |
+| `secure` | `TLS` (default: plain text) | `?secure=true` |
+| `skip_verify` | `TLS.InsecureSkipVerify` (local tests only) | `?skip_verify=true` |
 | `debug` | `Debug` | `?debug=true` |
 | `client_info_product` | `ClientInfo.Products` | `?client_info_product=myapp/1.0` |
 | `http_proxy` | `HTTPProxyURL` | `?http_proxy=http%3A%2F%2Fproxy%3A8080` |
