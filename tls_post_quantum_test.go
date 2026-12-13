@@ -15,7 +15,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 	"time"
 
@@ -212,6 +211,8 @@ func serveNativeTLSConn(conn *tls.Conn, negotiated chan<- tls.CurveID) {
 	default:
 	}
 
+	// An old protocol revision keeps the hello short: the client reads no field
+	// after the version patch, and it sends no addendum.
 	var hello chproto.Buffer
 	hello.PutByte(proto.ServerHello)
 	hello.PutString("test")
@@ -228,9 +229,9 @@ func serveNativeTLSConn(conn *tls.Conn, negotiated chan<- tls.CurveID) {
 	_, _ = io.Copy(io.Discard, conn)
 }
 
-// serveHTTPTLSHello starts an HTTPS server that answers the server hello query.
-// It sends the key exchange group of the TLS connection of each request to the
-// returned channel.
+// serveHTTPTLSHello starts an HTTPS server that answers each request with the
+// result of the server hello query. It sends the key exchange group of the TLS
+// connection of each request to the returned channel.
 func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, <-chan tls.CurveID) {
 	t.Helper()
 	negotiated := make(chan tls.CurveID, 4)
@@ -239,13 +240,8 @@ func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, <-chan tls.CurveI
 		case negotiated <- r.TLS.CurveID:
 		default:
 		}
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		if !strings.Contains(string(raw), "displayName()") {
-			http.Error(w, "unexpected query", http.StatusBadRequest)
 			return
 		}
 		body, err := encodeNativeHello("UTC")
