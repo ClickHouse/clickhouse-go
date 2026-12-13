@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -236,7 +236,8 @@ func getPrepareBatchOptions(opts ...driver.PrepareBatchOption) driver.PrepareBat
 	return options
 }
 
-// Deprecated: use context aware `WithAsync()` for any async operations
+// Deprecated: use Exec with WithSettings, with `async_insert` and
+// `wait_for_async_insert`, instead. See WithAsync.
 func (ch *clickhouse) AsyncInsert(ctx context.Context, query string, wait bool, args ...any) error {
 	conn, err := ch.acquire(ctx)
 	if err != nil {
@@ -308,6 +309,11 @@ func (ch *clickhouse) dial(ctx context.Context) (conn nativeTransport, err error
 }
 
 func DefaultDialStrategy(ctx context.Context, connID int, opt *Options, dial Dial) (r DialResult, err error) {
+	var offset int
+	if opt.ConnOpenStrategy == ConnOpenRandom && len(opt.Addr) > 0 {
+		offset = rand.IntN(len(opt.Addr))
+	}
+
 	for i := range opt.Addr {
 		var num int
 		switch opt.ConnOpenStrategy {
@@ -316,8 +322,7 @@ func DefaultDialStrategy(ctx context.Context, connID int, opt *Options, dial Dia
 		case ConnOpenRoundRobin:
 			num = (connID + i) % len(opt.Addr)
 		case ConnOpenRandom:
-			random := rand.Int()
-			num = (random + i) % len(opt.Addr)
+			num = (offset + i) % len(opt.Addr)
 		}
 
 		if r, err = dial(ctx, opt.Addr[num], opt); err == nil {

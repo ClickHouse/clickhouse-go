@@ -32,13 +32,14 @@ Both support TCP and HTTP transport. When in doubt, use the native interface.
 * Failover and load balancing
 * [Bulk write support](examples/clickhouse_api/batch.go) (for `database/sql` [use](examples/std/batch.go) `begin->prepare->(in loop exec)->commit`)
 * [PrepareBatch options](#preparebatch-options)
-* [AsyncInsert](benchmark/v2/write-async/main.go) (more details in [Async insert](#async-insert) section)
+* [Async insert](benchmark/v2/write-async/main.go) (more details in [Async insert](#async-insert) section)
 * Named and numeric placeholders support
 * LZ4/ZSTD/LZ4HC/GZIP/Deflate/Brotli compression support
 * External data
 * [Server-side query parameters](https://clickhouse.com/docs/integrations/language-clients/go/clickhouse-api#server-side-query-parameters)
 * Structured logging via `log/slog` ([Logger option](#logging))
 * [Arbitrary input/output formats](#arbitrary-inputoutput-formats-experimental) — stream results or inserts as raw `CSV`, `JSONEachRow`, `Parquet`, ... (experimental, HTTP protocol only)
+* [Insert ch-go columns](#insert-ch-go-columns-experimental) — insert a pre-encoded `ch-go` `proto.Input` with no row conversion (experimental)
 * JWT authentication support
 * Wide type support: BFloat16, QBit, Dynamic, Variant, Time, Time64, LineString, MultiLineString, and more
 
@@ -505,9 +506,14 @@ The `Debug` and `Debugf` fields in `Options` are deprecated in favour of `Logger
 
 ## Async insert
 
-[Async insert](https://clickhouse.com/docs/concepts/features/operations/insert/asyncinserts) is supported via `WithAsync()` helper on both Native and HTTP protocols. You can use it for both Go standard interface `OpenDB` and also ClickHouse interface `Open()`.
+[Async insert](https://clickhouse.com/docs/concepts/features/operations/insert/asyncinserts) is controlled by the `async_insert` and `wait_for_async_insert` server settings. Set them with `WithSettings()` on both Native and HTTP protocols, for both Go standard interface `OpenDB` and ClickHouse interface `Open()`:
 
-**NOTE**: You can use `WithSettings()` manually to add any async related settings. `WithAsync()` is just a simple wrapper that does that for you.
+```go
+ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
+	"async_insert":          1,
+	"wait_for_async_insert": 1,
+}))
+```
 
 We have the following examples to show Async Insert in action.
 1. [Native with Open](examples/clickhouse_api/async_native.go)
@@ -515,7 +521,9 @@ We have the following examples to show Async Insert in action.
 1. [Native with OpenDB](examples/std/async_native.go)
 1. [HTTP with OpenDB](examples/std/async_http.go)
 
-**NOTE**: The old `AsyncInsert()` api is deprecated and will be removed in future versions. We highly recommend using the `WithAsync()` api for all the Async Insert use cases.
+**NOTE**: ClickHouse 26.2 and later enable async insert by default. Thus, with a low insert rate, each `INSERT` takes 50 ms or more, with all clients. If you insert one row at a time, send many rows in one batch, or disable async insert with `WithSettings(clickhouse.Settings{"async_insert": 0})`. For more information, see [Async insert is the default on ClickHouse 26.2 and later](https://clickhouse.com/docs/integrations/language-clients/go/clickhouse-api#async-insert-default).
+
+**NOTE**: `WithAsync()`, `WithStdAsync()` and `AsyncInsert()` are deprecated and will be removed in the next major version. `WithAsync(false)` does not disable async insert: it sets `async_insert=1` and `wait_for_async_insert=0`. Use `WithSettings()` instead. For the replacements, see [`WithAsync` and `AsyncInsert` are deprecated](https://clickhouse.com/docs/integrations/language-clients/go/clickhouse-api#async-insert-deprecated).
 
 ## Arbitrary input/output formats (experimental)
 
@@ -538,6 +546,31 @@ See [format.go](examples/clickhouse_api/format.go) for runnable examples and the
 - **Native API only**: `database/sql` has no representation for raw format streams; open a native connection for this workload.
 - Pass the format as the argument — a trailing `FORMAT` clause in the query is rejected, since the server would honour it over the requested format.
 - The payload is always the **raw, uncompressed** format bytes. Wire compression via `Options.Compression` is transparent (the driver compresses inserts and decompresses results itself) — do not pass pre-compressed data such as a `.parquet.gz` file, it would be compressed twice.
+
+## Insert ch-go columns (experimental)
+
+`InsertInput` sends columns that the caller has built with [ch-go](https://github.com/ClickHouse/ch-go) (`proto.Input`) as one block of an `INSERT`, with no row conversion in the driver. It works over the native and the HTTP protocol, with the same pool, settings and compression as `PrepareBatch`. It is not part of `driver.Conn`: the `Conn` from `clickhouse.Open` implements the separate `driver.InputInserter` interface, which you get with a type assertion:
+
+```go
+var ts proto.ColDateTime64
+var body proto.ColStr
+// ... append rows to ts and body ...
+input := proto.Input{{Name: "ts", Data: &ts}, {Name: "body", Data: &body}}
+
+ins, ok := conn.(driver.InputInserter)
+if !ok {
+	// conn is a wrapper or a mock: use PrepareBatch, or forward InsertInput.
+}
+err := ins.InsertInput(ctx, "INSERT INTO db.logs "+input.Columns(), input)
+```
+
+See the `driver.InputInserter` godoc for the full contract. Key points:
+
+- **Experimental**: the API may change or be removed in a future minor release.
+- **Type assertion**: a `driver.Conn` that wraps or mocks the real connection does not implement `driver.InputInserter` unless it forwards `InsertInput`; when the assertion fails, fall back to `PrepareBatch` or add a forwarding method to the wrapper.
+- **Native API only**: `database/sql` has no equivalent.
+- The `INSERT` statement must list the columns of the input, in the same order; `input.Columns()` makes that list.
+- All columns must have the same number of rows. The driver does not keep the input after the call, so you can `Reset` and reuse the columns.
 
 ## Query Parameters
 
