@@ -6,6 +6,24 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+// Regression for #2283.
+func TestExtractNormalizedInsertQueryAndColumnsRejectsTrailingText(t *testing.T) {
+	for _, query := range []string{
+		"INSERT INTO t_tail VALUES (?, ?) SETTINGS log_comment = 'x'",
+		"insert into t_tail (a, b) values(?, ?)\nsettings log_comment = ?",
+		"INSERT INTO t_tail VALUES (1, '(') RETURNING count()",
+		"INSERT INTO t_tail VALUES (?, ?), (?, ?) /* comment */ SETTINGS log_comment = ?",
+		"INSERT INTO t_tail VALUES (?, ?) FORMAT ?",
+		"INSERT INTO t_tail VALUES (?, ?); SELECT 1",
+		"INSERT INTO t_tail VALUES (?, ?);;",
+	} {
+		t.Run(query, func(t *testing.T) {
+			_, _, _, err := extractNormalizedInsertQueryAndColumns(query)
+			assert.ErrorContains(t, err, "after VALUES")
+		})
+	}
+}
+
 func TestExtractNormalizedInsertQueryAndColumns(t *testing.T) {
 	var testCases = []struct {
 		name                    string
@@ -710,6 +728,14 @@ INSERT INTO ` + "`_test_1345# $.ДБ`.`2. Таблица №2`" + ` (col1, col2)
 			expectedNormalizedQuery: "INSERT INTO table_name (col1, col2) SETTINGS async_insert=1 FORMAT Native",
 			expectedTableName:       "table_name",
 			expectedColumns:         []string{"col1", "col2"},
+			expectedError:           false,
+		},
+		{
+			name:                    "Insert with SETTINGS, nested and quoted parentheses, and a trailing semicolon",
+			query:                   "INSERT INTO t_tail (a, b) SETTINGS log_comment = 'x' VALUES (tuple(1, 2), ')'), (tuple(3, 4), '(') ;\n",
+			expectedNormalizedQuery: "INSERT INTO t_tail (a, b) SETTINGS log_comment = 'x' FORMAT Native",
+			expectedTableName:       "t_tail",
+			expectedColumns:         []string{"a", "b"},
 			expectedError:           false,
 		},
 		{
