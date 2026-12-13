@@ -150,6 +150,60 @@ func TestExceptionScanReaderTruncatedExceptionBlock(t *testing.T) {
 	assert.Equal(t, "data\n", string(got))
 }
 
+func TestExceptionScanReaderTaggedBlockLeadingCRLF(t *testing.T) {
+	// A tagged server writes "\r\n" before the marker and closes the
+	// connection after the closing marker, so the body ends with
+	// io.ErrUnexpectedEOF. The CRLF is not data and the block is complete.
+	data := "0,0\n1,0\n"
+	block := "\r\n" + taggedExceptionPayload
+	cases := map[string]io.Reader{
+		"one read":         strings.NewReader(data + block),
+		"crlf then marker": io.MultiReader(strings.NewReader(data+"\r\n"), strings.NewReader(taggedExceptionPayload)),
+		"cr then lf":       io.MultiReader(strings.NewReader(data+"\r"), strings.NewReader(block[1:])),
+		"one byte":         oneByteReader{strings.NewReader(data + block)},
+	}
+	for name, src := range cases {
+		t.Run(name, func(t *testing.T) {
+			src = io.MultiReader(src, errReader{io.ErrUnexpectedEOF})
+			got, err := io.ReadAll(newExceptionScanReader(src, testExceptionTag))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "boom")
+			assert.NotContains(t, err.Error(), "exception block truncated")
+			assert.Equal(t, data, string(got))
+		})
+	}
+}
+
+func TestExceptionScanReaderTaggedBlockTruncated(t *testing.T) {
+	src := io.MultiReader(
+		strings.NewReader("data\n\r\n__exception__\r\n"+testExceptionTag+"\r\nCode: 395. DB::Exception: bo"),
+		errReader{io.ErrUnexpectedEOF})
+	got, err := io.ReadAll(newExceptionScanReader(src, testExceptionTag))
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "exception block truncated")
+	assert.Equal(t, "data\n", string(got))
+}
+
+func TestExceptionScanReaderCRLFIsDataWithoutBlock(t *testing.T) {
+	// A CRLF before a dismissed candidate, at the end of the stream, or on a
+	// server with no tag (no CRLF before its marker) is data.
+	dismissed := "1,a\r\n__exception__\r\nWRONG-TAG-1234567\r\n2,b\r\n"
+	for name, src := range map[string]io.Reader{
+		"whole":    strings.NewReader(dismissed),
+		"one byte": oneByteReader{strings.NewReader(dismissed)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := io.ReadAll(newExceptionScanReader(src, testExceptionTag))
+			require.NoError(t, err)
+			assert.Equal(t, dismissed, string(got))
+		})
+	}
+
+	got, err := io.ReadAll(newExceptionScanReader(strings.NewReader("1,a\r\n"+testExceptionPayload), ""))
+	require.Error(t, err)
+	assert.Equal(t, "1,a\r\n", string(got))
+}
+
 func TestWaitEndOfQueryEnabledPrecedence(t *testing.T) {
 	// Connection-level Options.Settings set the default; a per-query setting
 	// overrides it in either direction.
