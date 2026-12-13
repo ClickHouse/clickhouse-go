@@ -409,8 +409,8 @@ batch, err := conn.PrepareBatch(ctx, "INSERT INTO table",
 | `compress` | `Compression.Method` | `?compress=lz4` |
 | `compress_level` | `Compression.Level` | `?compress_level=6` |
 | `max_compression_buffer` | `MaxCompressionBuffer` | `?max_compression_buffer=20971520` |
-| `secure` | `TLS` (default: plain text) | `?secure=true` |
-| `skip_verify` | `TLS.InsecureSkipVerify` (local tests only) | `?skip_verify=true` |
+| `secure` | `TLS` | `?secure=true` (default `false`: plain text) |
+| `skip_verify` | `TLS.InsecureSkipVerify` | `?secure=true&skip_verify=true` (local tests only) |
 | `debug` | `Debug` | `?debug=true` |
 | `client_info_product` | `ClientInfo.Products` | `?client_info_product=myapp/1.0` |
 | `http_proxy` | `HTTPProxyURL` | `?http_proxy=http%3A%2F%2Fproxy%3A8080` |

@@ -247,7 +247,7 @@ The native format can be used over the HTTP protocol. This is useful in scenario
 This can be achieved by modifying the DSN to specify the HTTP protocol.
 
 ```sh
-http://host1:8123,host2:8123/database?dial_timeout=200ms&max_execution_time=60
+https://host1:8443,host2:8443/database?secure=true&dial_timeout=200ms&max_execution_time=60
 ```
 
 Alternatively, use `OpenDB` and specify the interface type.
@@ -271,7 +271,7 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 })
 ```
 
-These examples use plain text. To use TLS, see [HTTPS](#https).
+This example connects in plain text to a server on the local machine. To use TLS, see [HTTPS](#https).
 
 #### Proxy support
 
@@ -279,7 +279,7 @@ HTTP proxy can be set in the DSN string by specifying the `http_proxy` parameter
 (make sure to URL encode the proxy address)
 
 ```sh
-http://host1:8123,host2:8123/database?dial_timeout=200ms&max_execution_time=60&http_proxy=http%3A%2F%2Fproxy%3A8080
+https://host1:8443,host2:8443/database?secure=true&dial_timeout=200ms&max_execution_time=60&http_proxy=http%3A%2F%2Fproxy%3A8080
 ```
 
 If you are using `clickhouse.OpenDB`, set the `HTTPProxyURL` field in the `clickhouse.Options`.
@@ -324,7 +324,7 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 	...
     })
 ```
-This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. Without `secure=true` or a `TLS` config, the connection is plain text: the data and the password are not encrypted.
+This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. Without `secure=true` or a `TLS` config, the connection is plain text: the data and the password are not encrypted. On the native protocol, a custom `DialContext` replaces the TLS dial of the client: the client does not apply `TLS` to the connection that `DialContext` returns, so the dialer must open the TLS connection (for example with `tls.Dialer`).
 
 If the server certificate is signed by a private Certificate Authority (CA), add the CA certificate to `RootCAs`:
 
@@ -351,12 +351,13 @@ If additional TLS parameters are necessary the application code should set the d
 
 ### Post-quantum TLS
 
-With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3, with no setting. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. The server negotiates it from ClickHouse 25.11 (and 25.8.23 in the 25.8 LTS release). See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. ClickHouse supports it from version 25.11 (and 25.8.23 in the 25.8 LTS release). A TLS proxy or load balancer in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
 
-Two settings turn it off:
+These settings turn it off:
 
-* `tls.Config.CurvePreferences`: if you set it, the client offers only the groups in the list. Include `tls.X25519MLKEM768` in the list.
-* The `GODEBUG` setting `tlsmlkem=0`.
+* `tls.Config.CurvePreferences`: with a list that is not empty, the client offers only the groups in the list. Include `tls.X25519MLKEM768` in the list.
+* `tls.Config.MaxVersion` lower than `tls.VersionTLS13`: the hybrid key exchange is available only in TLS 1.3.
+* The `GODEBUG` setting `tlsmlkem=0`, also when `CurvePreferences` includes `tls.X25519MLKEM768`.
 
 To refuse a server that does not support the hybrid key exchange, set:
 
