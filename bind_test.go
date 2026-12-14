@@ -556,6 +556,12 @@ func TestBindNamedAtAfterToken(t *testing.T) {
 			expected: "CREATE USER u1@localhost IDENTIFIED BY's3cret' HOST LIKE'%.example.com'",
 		},
 		{
+			name:     "user names that are also keywords",
+			query:    "CREATE USER name@localhost IDENTIFIED BY @pw; GRANT r TO u1@h, all@h2; DROP USER IF EXISTS max@localhost; EXECUTE AS ip@h",
+			params:   []any{Named("pw", "s3cret"), Named("localhost", "x"), Named("h2", "x"), Named("h", "x")},
+			expected: "CREATE USER name@localhost IDENTIFIED BY 's3cret'; GRANT r TO u1@h, all@h2; DROP USER IF EXISTS max@localhost; EXECUTE AS ip@h",
+		},
+		{
 			name:     "accounts in grant, revoke and show grants",
 			query:    "/* c */ GRANT SELECT ON db.* TO u1@localhost WITH GRANT OPTION; -- @x\n",
 			params:   []any{Named("x", 1)},

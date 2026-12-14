@@ -538,7 +538,9 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 //   - In a statement that names accounts (see isAccountStatement), an "@" right
 //     after a name or a closing quote joins a user name and a host:
 //     u1@localhost, 'u1'@localhost. A keyword such as BY or LIKE right before
-//     the "@" is not a user name, so BY@pw and LIKE@pattern stay placeholders.
+//     the "@" is not a user name, so BY@pw and LIKE@pattern stay placeholders,
+//     unless the keyword stands where the statement names an account
+//     (see namesAccountAt), as in CREATE USER name@localhost.
 //
 // Everywhere else an "@" right after a word is a placeholder, as in
 // SELECT 'abc' LIKE@pattern.
@@ -561,9 +563,44 @@ func atContinuesToken(query string, pos, prevToken int, accounts bool) bool {
 		for start > 0 && isNameChar(query[start-1]) {
 			start--
 		}
-		_, keyword := keywordsBeforeValue[strings.ToUpper(query[start:pos])]
-		return !keyword
+		if _, keyword := keywordsBeforeValue[strings.ToUpper(query[start:pos])]; !keyword {
+			return true
+		}
+		// A keyword can also be an unquoted user name, as in
+		// CREATE USER name@localhost. It is one when it stands where the
+		// statement names an account.
+		return namesAccountAt(query, start)
 	}
+}
+
+// accountIntroducers lists words after which an access statement names an
+// account: CREATE USER name@h, DROP USER IF EXISTS name@h, GRANT r TO all@h,
+// REVOKE r FROM name@h, EXECUTE AS name@h, DEFAULT ROLE ALL EXCEPT name@h.
+var accountIntroducers = map[string]struct{}{
+	"USER": {}, "USERS": {}, "ROLE": {}, "ROLES": {}, "TO": {}, "FROM": {},
+	"EXISTS": {}, "AS": {}, "EXCEPT": {}, "GRANTEES": {},
+}
+
+// namesAccountAt reports whether the word starting at start stands where an
+// access statement names an account: after a comma in a list of accounts or
+// after one of accountIntroducers.
+func namesAccountAt(query string, start int) bool {
+	end := start
+	for end > 0 && isSpace(query[end-1]) {
+		end--
+	}
+	if end == 0 {
+		return false
+	}
+	if query[end-1] == ',' {
+		return true
+	}
+	begin := end
+	for begin > 0 && isNameChar(query[begin-1]) {
+		begin--
+	}
+	_, ok := accountIntroducers[strings.ToUpper(query[begin:end])]
+	return ok
 }
 
 // keywordsBeforeValue lists keywords that can come right before a value in a
