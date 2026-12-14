@@ -62,7 +62,7 @@ func Test1229(t *testing.T) {
 			withTimeoutCtx, cancel := context.WithTimeoutCause(ctx, queryTimeout, errTestQueryTimeout)
 			defer cancel()
 			rows, err := conn.Query(withTimeoutCtx, selectQuery)
-			// Query returns nil rows on every error path, so Close only after a successful Query.
+			// Only close rows after Query succeeds. An error can leave a typed nil in the interface.
 			if err != nil {
 				if !queryBudgetExceeded(withTimeoutCtx, err) {
 					assert.NoErrorf(t, err, "query failed; ctx cause=%v", context.Cause(withTimeoutCtx))
