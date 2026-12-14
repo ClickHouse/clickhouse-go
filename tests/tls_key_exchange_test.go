@@ -3,6 +3,8 @@ package tests
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
+	"fmt"
 	"os"
 	"regexp"
 	"runtime"
@@ -18,9 +20,8 @@ import (
 )
 
 const (
-	// envExpectTLS13 turns TestTLSKeyExchange on for a server that is not
-	// ClickHouse Cloud: with CH_EXPECT_TLS13=1, the TLS handshake with the
-	// server must use TLS 1.3.
+	// envExpectTLS13 turns TestTLSKeyExchange on: with CH_EXPECT_TLS13=1, the
+	// TLS handshake with the server must use TLS 1.3.
 	envExpectTLS13 = "CH_EXPECT_TLS13"
 	// envExpectHybridKEX turns the strict mode of TestTLSKeyExchange on: with
 	// CH_EXPECT_HYBRID_KEX=1, the TLS handshake must also use a hybrid
@@ -35,11 +36,17 @@ var hybridKeyExchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768
 // names of a certificate.
 var cloudHostName = regexp.MustCompile(`(?i)[a-z0-9*.-]+\.(clickhouse\.cloud|clickhouse-staging\.com)`)
 
+// ipAddress matches an IP address with a port, as in a dial error: an IPv4
+// address, or an IPv6 address in brackets. A version such as 26.11.7.10 has
+// no port, so it does not match.
+var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.%]+\]:\d+`)
+
 // TestTLSKeyExchange connects to the server over native TLS and over HTTPS,
-// with the TLS configuration of the other tests: the default key exchange
-// settings of crypto/tls. It runs on ClickHouse Cloud, or when
-// CH_EXPECT_TLS13 or CH_EXPECT_HYBRID_KEX is set, because a self-hosted
-// server can allow only TLS 1.2.
+// through Open and through OpenDB, with the TLS configuration of the other
+// tests: the default key exchange settings of crypto/tls. The "Tests cloud"
+// workflow runs it with ClickHouse Cloud. It runs only when CH_EXPECT_TLS13
+// or CH_EXPECT_HYBRID_KEX is set, because a self-hosted server can allow
+// only TLS 1.2.
 //
 // The handshake must use TLS 1.3. The test passes with the hybrid group
 // X25519MLKEM768 and with a classical group, because the server selects the
@@ -47,36 +54,70 @@ var cloudHostName = regexp.MustCompile(`(?i)[a-z0-9*.-]+\.(clickhouse\.cloud|cli
 // the test. In strict mode, the key exchange must be hybrid.
 //
 // Go offers X25519MLKEM768 by default since Go 1.24, and go.mod requires a
-// newer Go, so each runtime that builds this test has hybrid support.
+// newer Go, so each runtime that builds this test has hybrid support, unless
+// GODEBUG turns it off.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients. No message of the test names
-// the host or the user.
+// the host, its IP address or the user.
 func TestTLSKeyExchange(t *testing.T) {
-	expectTLS13 := CloudClickHouse || envFlag(t, envExpectTLS13)
+	expectTLS13 := envFlag(t, envExpectTLS13)
 	strict := envFlag(t, envExpectHybridKEX)
 	if !expectTLS13 && !strict {
-		t.Skipf("runs on ClickHouse Cloud, or with %s=1", envExpectTLS13)
+		t.Skipf("set %s=1 to check the TLS handshake with the server", envExpectTLS13)
 	}
 	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	require.NoError(t, err)
 	if !useSSL {
-		t.Fatalf("the TLS handshake check needs CLICKHOUSE_USE_SSL=true")
+		t.Fatalf("%s and %s need CLICKHOUSE_USE_SSL=true", envExpectTLS13, envExpectHybridKEX)
 	}
-	env, err := GetNativeTestEnvironment()
-	require.NoError(t, err)
+	env := suiteEnvironment(t)
 	redact := func(e error) string {
 		msg := e.Error()
-		for _, s := range []string{env.Host, env.Username, env.Password} {
+		secrets := []string{env.Host, env.Password}
+		// The built-in user default is also a word of many messages.
+		if env.Username != "default" {
+			secrets = append(secrets, env.Username)
+		}
+		for _, s := range secrets {
 			if s != "" {
 				msg = strings.ReplaceAll(msg, s, "<redacted>")
 			}
 		}
-		return cloudHostName.ReplaceAllString(msg, "<redacted>")
+		msg = cloudHostName.ReplaceAllString(msg, "<redacted>")
+		return ipAddress.ReplaceAllString(msg, "<redacted>")
 	}
 	strictFlag := 0
 	if strict {
 		strictFlag = 1
+	}
+	hybridSupport := hybridSupport(os.Getenv("GODEBUG"))
+
+	apis := []struct {
+		name string
+		ping func(t *testing.T, opts *clickhouse.Options) error
+	}{
+		{"Open", func(t *testing.T, opts *clickhouse.Options) error {
+			conn, err := clickhouse.Open(opts)
+			if err != nil {
+				return fmt.Errorf("open: %w", err)
+			}
+			t.Cleanup(func() {
+				if closeErr := conn.Close(); closeErr != nil {
+					t.Errorf("close: %s", redact(closeErr))
+				}
+			})
+			return conn.Ping(context.Background())
+		}},
+		{"OpenDB", func(t *testing.T, opts *clickhouse.Options) error {
+			db := clickhouse.OpenDB(opts)
+			t.Cleanup(func() {
+				if closeErr := db.Close(); closeErr != nil {
+					t.Errorf("close: %s", redact(closeErr))
+				}
+			})
+			return db.PingContext(context.Background())
+		}},
 	}
 
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
@@ -85,59 +126,71 @@ func TestTLSKeyExchange(t *testing.T) {
 		if useHTTP {
 			logProtocol = "https"
 		}
-		opts := ClientOptionsFromEnv(env, nil, useHTTP)
-		require.NotNil(t, opts.TLS)
-		// VerifyConnection only records the state of each handshake. It does
-		// not change the key exchange settings of the connection. In TLS 1.3,
-		// the key exchange comes before the certificate, so the state has the
-		// group. In TLS 1.2, it comes after, so the group is logged as unknown.
-		var (
-			mu     sync.Mutex
-			states []tls.ConnectionState
-		)
-		opts.TLS.VerifyConnection = func(state tls.ConnectionState) error {
-			mu.Lock()
-			defer mu.Unlock()
-			states = append(states, state)
-			return nil
-		}
+		for _, api := range apis {
+			t.Run(api.name, func(t *testing.T) {
+				opts := ClientOptionsFromEnv(env, nil, useHTTP)
+				require.NotNil(t, opts.TLS)
+				// VerifyConnection only records the state of each handshake. It
+				// does not change the key exchange settings of the connection.
+				// In TLS 1.3, the key exchange comes before the certificate, so
+				// the state has the group. In TLS 1.2, it comes after, so the
+				// group is logged as unknown.
+				var (
+					mu     sync.Mutex
+					states []tls.ConnectionState
+				)
+				opts.TLS.VerifyConnection = func(state tls.ConnectionState) error {
+					mu.Lock()
+					defer mu.Unlock()
+					states = append(states, state)
+					return nil
+				}
 
-		conn, err := clickhouse.Open(&opts)
-		if err != nil {
-			t.Fatalf("open: %s", redact(err))
-		}
-		t.Cleanup(func() {
-			if closeErr := conn.Close(); closeErr != nil {
-				t.Errorf("close: %s", redact(closeErr))
-			}
-		})
-		if err := conn.Ping(context.Background()); err != nil {
-			t.Fatalf("ping: %s", redact(err))
-		}
+				pingErr := api.ping(t, &opts)
 
-		mu.Lock()
-		handshakes := slices.Clone(states)
-		mu.Unlock()
-		require.NotEmpty(t, handshakes, "the client made no TLS handshake")
-		for _, state := range handshakes {
-			t.Logf("PQ-TLS protocol=%s tls=%s group=%s hybrid_support=yes stack=Go %s crypto/tls cloud=%s strict=%d",
-				logProtocol,
-				tlsVersionName(state.Version),
-				keyExchangeGroupName(state.CurveID),
-				strings.TrimPrefix(runtime.Version(), "go"),
-				cloudProviderRegion(env.Host),
-				strictFlag,
-			)
-		}
-		for _, state := range handshakes {
-			require.Equal(t, uint16(tls.VersionTLS13), state.Version,
-				"TLS version is %s, want TLSv1.3", tlsVersionName(state.Version))
-			if strict && !slices.Contains(hybridKeyExchanges, state.CurveID) {
-				t.Fatalf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768 (%s=1)",
-					keyExchangeGroupName(state.CurveID), envExpectHybridKEX)
-			}
+				// Log the handshakes also when the ping fails after them.
+				mu.Lock()
+				handshakes := slices.Clone(states)
+				mu.Unlock()
+				for _, state := range handshakes {
+					t.Logf("PQ-TLS protocol=%s tls=%s group=%s hybrid_support=%s stack=Go %s crypto/tls cloud=%s strict=%d",
+						logProtocol,
+						tlsVersionName(state.Version),
+						keyExchangeGroupName(state.CurveID),
+						hybridSupport,
+						strings.TrimPrefix(runtime.Version(), "go"),
+						cloudProviderRegion(env.Host),
+						strictFlag,
+					)
+				}
+				if pingErr != nil {
+					t.Fatalf("ping: %s", redact(pingErr))
+				}
+				require.NotEmpty(t, handshakes, "the client made no TLS handshake")
+				for _, state := range handshakes {
+					require.Equal(t, uint16(tls.VersionTLS13), state.Version,
+						"TLS version is %s, want TLSv1.3", tlsVersionName(state.Version))
+					require.NotZero(t, state.CurveID, "the TLS 1.3 handshake has no key exchange group")
+					if strict && !slices.Contains(hybridKeyExchanges, state.CurveID) {
+						t.Fatalf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768 (%s=1)",
+							keyExchangeGroupName(state.CurveID), envExpectHybridKEX)
+					}
+				}
+			})
 		}
 	})
+}
+
+// suiteEnvironment returns the environment that Runtime saved for this test
+// set. For an external server, GetTestEnvironment opens a new connection to
+// read the server version each time, and does not close it.
+func suiteEnvironment(t *testing.T) ClickHouseTestEnvironment {
+	t.Helper()
+	saved := os.Getenv(fmt.Sprintf("CLICKHOUSE_%s_ENV", strings.ToUpper(testSet)))
+	require.NotEmpty(t, saved, "Runtime saved no test environment")
+	var env ClickHouseTestEnvironment
+	require.NoError(t, json.Unmarshal([]byte(saved), &env))
+	return env
 }
 
 // envFlag returns the value of a boolean environment variable, and false if
@@ -153,6 +206,22 @@ func envFlag(t *testing.T, name string) bool {
 		t.Fatalf("%s=%q is invalid: %v", name, s, err)
 	}
 	return v
+}
+
+// hybridSupport returns the hybrid_support field of the PQ-TLS line for a
+// GODEBUG value: "yes", or "no:tlsmlkem_disabled" when tlsmlkem=0 turns the
+// hybrid groups of crypto/tls off. The last setting of a key wins.
+func hybridSupport(godebug string) string {
+	enabled := true
+	for _, setting := range strings.Split(godebug, ",") {
+		if key, value, ok := strings.Cut(setting, "="); ok && key == "tlsmlkem" {
+			enabled = value != "0"
+		}
+	}
+	if !enabled {
+		return "no:tlsmlkem_disabled"
+	}
+	return "yes"
 }
 
 // tlsVersionName returns the name of a TLS version in the form TLSv1.3.
@@ -215,6 +284,28 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			cloudHostName.ReplaceAllString(
 				"x509: certificate is valid for *.us-east-2.aws.clickhouse.cloud, abc123.us-east-2.aws.ClickHouse.Cloud, abc123.us-west-2.aws.clickhouse-staging.com, not db.example.com",
 				"<redacted>"))
+	})
+	t.Run("ipAddress", func(t *testing.T) {
+		require.Equal(t,
+			"dial tcp <redacted>: i/o timeout; read tcp <redacted>-><redacted>: connection reset; dial tcp <redacted>: connection refused (version 26.11.7.10)",
+			ipAddress.ReplaceAllString(
+				"dial tcp 203.0.113.7:9440: i/o timeout; read tcp 10.1.2.3:51234->203.0.113.7:8443: connection reset; dial tcp [2001:db8::7]:8443: connection refused (version 26.11.7.10)",
+				"<redacted>"))
+	})
+	t.Run("hybridSupport", func(t *testing.T) {
+		for _, tt := range []struct {
+			godebug string
+			want    string
+		}{
+			{"", "yes"},
+			{"tlsmlkem=1", "yes"},
+			{"x509sha1=1,tlsmlkem=0", "no:tlsmlkem_disabled"},
+			{"tlsmlkem=0,tlsmlkem=1", "yes"},
+			{"tlsmlkem=1,tlsmlkem=0", "no:tlsmlkem_disabled"},
+			{"tlsmlkem", "yes"},
+		} {
+			require.Equal(t, tt.want, hybridSupport(tt.godebug), tt.godebug)
+		}
 	})
 	t.Run("tlsVersionName", func(t *testing.T) {
 		require.Equal(t, "TLSv1.3", tlsVersionName(tls.VersionTLS13))
