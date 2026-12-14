@@ -110,8 +110,10 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 				}
 				foundName = append(foundName[:0], decoded...)
 			}
-		// escape character, decode the character that follows it
-		case token == '\\' && stringOpen:
+		// escape character, decode the character that follows it. Only a plain
+		// label has escapes: in a hexadecimal or binary literal a backslash is
+		// not a digit, so the label is not valid, as on the server.
+		case token == '\\' && stringOpen && literalBase == 0:
 			c++
 			if c < len(src) {
 				foundName = append(foundName, unescapeEnumChar(src[c]))
@@ -182,7 +184,7 @@ func stringLiteralBase(src []byte, quote int) int {
 	}
 	if quote >= 2 {
 		switch src[quote-2] {
-		case '(', ',', ' ', '\t', '\n', '\r':
+		case '(', ',', ' ', '\t', '\n', '\r', '\f', '\v':
 		default:
 			return 0
 		}

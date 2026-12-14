@@ -308,6 +308,10 @@ func TestExtractEnumNamedValuesLiterals(t *testing.T) {
 		{"Enum8('a' = 0X5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
 		{"Enum8('a' = -0x5, 'b' = 6)", map[int]string{-5: "a", 6: "b"}},
 		{"Enum8('a' = 0b101, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
+		// Any whitespace before the prefix starts a token.
+		{"Enum8(\fx'61' = 1,\vb'01100010' = 2)", map[int]string{1: "a", 2: "b"}},
+		// A backslash escapes in a plain label only.
+		{"Enum8('a\\'b' = 1, x'5c' = 2)", map[int]string{1: "a'b", 2: "\\"}},
 		{"Enum8('a' = 1_0, 'b' = 6)", map[int]string{10: "a", 6: "b"}},
 		{"Enum16(x'61' = 0x3E8, 'b' = 6)", map[int]string{1000: "a", 6: "b"}},
 		{"Enum16('a' = 1_000)", map[int]string{1000: "a"}},
@@ -342,6 +346,10 @@ func TestExtractEnumNamedValuesLiterals(t *testing.T) {
 		"Enum8(x'g' = 1)",
 		"Enum8(b'01100002' = 1)",
 		"Enum8(b'2' = 1)",
+		// A backslash is not a digit and escapes nothing in these literals.
+		"Enum8(x'6\\1' = 5)",
+		"Enum8(b'0110000\\1' = 5)",
+		"Enum8(x'6\\' = 5)",
 		"Enum8('a' = 0x)",
 		"Enum8('a' = 0xG)",
 		"Enum8('a' = 0b102)",
