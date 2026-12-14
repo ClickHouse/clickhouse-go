@@ -9,8 +9,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net"
 	"net/http"
@@ -33,9 +35,9 @@ import (
 // groups of the user. With the defaults, a server that accepts the hybrid
 // post-quantum group X25519MLKEM768 must negotiate it, also when it accepts the
 // classical X25519 too. A server that accepts only X25519 must still get a
-// completed handshake, with X25519. Each connect sends exactly one ClientHello:
-// the client does not try again with other groups, also when the server
-// refuses all groups of the user.
+// completed handshake, with X25519. Each connect makes exactly one TLS
+// connection: the client does not try again with other groups when the server
+// refuses its first ClientHello.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	const dialTimeout = 5 * time.Second
 	cert, roots := newTLSTestCertificate(t)
@@ -124,6 +126,9 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	cases := []struct {
 		name         string
 		serverGroups []tls.CurveID
+		// refuseHybrid makes the server refuse a ClientHello that offers
+		// X25519MLKEM768.
+		refuseHybrid bool
 		// clientGroups is the CurvePreferences of the user. Nil means the
 		// crypto/tls defaults.
 		clientGroups []tls.CurveID
@@ -145,6 +150,13 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			name:         "default/server hybrid and X25519",
 			serverGroups: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 			want:         tls.X25519MLKEM768,
+		},
+		{
+			// A client that then tries again with classical groups only
+			// would lose the post-quantum key exchange with no error.
+			name:         "default/server refuses a hybrid ClientHello",
+			serverGroups: []tls.CurveID{tls.X25519},
+			refuseHybrid: true,
 		},
 		{
 			name:         "user X25519/server hybrid and X25519",
@@ -173,11 +185,20 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 				}
 				t.Run(p.name+"/"+e.name+"/"+c.name, func(t *testing.T) {
 					wantOffered := offeredGroups(t, cert, roots, c.clientGroups, dialTimeout)
-					addr, handshakes := p.serve(t, &tls.Config{
+					serverTLS := &tls.Config{
 						Certificates:     []tls.Certificate{cert},
 						MinVersion:       tls.VersionTLS13,
 						CurvePreferences: c.serverGroups,
-					})
+					}
+					if c.refuseHybrid {
+						serverTLS.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+							if slices.Contains(hello.SupportedCurves, tls.X25519MLKEM768) {
+								return nil, errors.New("the test server refuses a hybrid ClientHello")
+							}
+							return nil, nil
+						}
+					}
+					addr, handshakes := p.serve(t, serverTLS)
 
 					err := e.connect(t, p.protocol, p.dsnScheme, addr, c.clientGroups)
 					if c.want == 0 {
@@ -186,15 +207,17 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 						require.NoError(t, err)
 					}
 
-					// A test server records a handshake before it sends data or a
-					// handshake failure, and connect waits for one of the two.
+					// A test server records a connection before it sends data or
+					// a handshake failure, and connect waits for one of the two.
 					offered, negotiated := handshakes.get()
-					require.Equal(t, [][]tls.CurveID{wantOffered}, offered, "the groups of each ClientHello")
+					require.Equal(t, [][]tls.CurveID{wantOffered}, offered,
+						"groups of the first ClientHello of each TLS connection: got %v, want [%v]", offered, wantOffered)
 					if c.want == 0 {
-						require.Empty(t, negotiated, "completed handshakes")
+						require.Empty(t, negotiated, "completed handshakes: %v", negotiated)
 						return
 					}
-					require.Equal(t, []tls.CurveID{c.want}, negotiated, "the group of each completed handshake")
+					require.Equal(t, []tls.CurveID{c.want}, negotiated,
+						"group of each completed handshake: got %v, want [%v]", negotiated, c.want)
 				})
 			}
 		}
@@ -202,7 +225,7 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 }
 
 // offeredGroups returns the key exchange groups that a crypto/tls client with
-// the given CurvePreferences offers in its ClientHello.
+// the given CurvePreferences offers in its first ClientHello.
 func offeredGroups(t *testing.T, cert tls.Certificate, roots *x509.CertPool, curves []tls.CurveID, timeout time.Duration) []tls.CurveID {
 	t.Helper()
 	addr, handshakes := serveNativeTLSHello(t, &tls.Config{
@@ -266,39 +289,51 @@ func newTLSTestCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
 }
 
-// tlsHandshakes records the TLS handshakes of a test server: the key exchange
-// groups that each ClientHello offers, and the group of each completed
-// handshake.
+// tlsHandshakes records the TLS connections of a test server: the key exchange
+// groups of the first ClientHello of each connection, and the group of each
+// connection whose handshake completed. A second ClientHello after a
+// HelloRetryRequest is part of the same connection, and is not recorded.
 type tlsHandshakes struct {
 	mu         sync.Mutex
 	offered    [][]tls.CurveID
 	negotiated []tls.CurveID
+	// completed holds the client addresses of the connections in negotiated.
+	completed map[string]bool
 }
 
-// get returns the handshakes that the server recorded until now.
+// get returns the connections that the server recorded until now.
 func (h *tlsHandshakes) get() (offered [][]tls.CurveID, negotiated []tls.CurveID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return slices.Clone(h.offered), slices.Clone(h.negotiated)
 }
 
-// recordTLSHandshakes returns a copy of cfg that records each handshake of the
-// server. The server calls GetConfigForClient when it reads a ClientHello, and
-// VerifyConnection before it completes a handshake.
+// complete records the group of the completed handshake of the connection from
+// clientAddr. It records each connection once.
+func (h *tlsHandshakes) complete(clientAddr string, group tls.CurveID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.completed[clientAddr] {
+		return
+	}
+	h.completed[clientAddr] = true
+	h.negotiated = append(h.negotiated, group)
+}
+
+// recordTLSHandshakes returns a copy of cfg that records the first ClientHello
+// of each connection, and then calls the GetConfigForClient of cfg, if any.
 func recordTLSHandshakes(cfg *tls.Config) (*tls.Config, *tlsHandshakes) {
-	h := &tlsHandshakes{}
+	h := &tlsHandshakes{completed: make(map[string]bool)}
 	cfg = cfg.Clone()
+	next := cfg.GetConfigForClient
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		h.mu.Lock()
-		defer h.mu.Unlock()
 		h.offered = append(h.offered, slices.Clone(hello.SupportedCurves))
-		return nil, nil
-	}
-	cfg.VerifyConnection = func(state tls.ConnectionState) error {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		h.negotiated = append(h.negotiated, state.CurveID)
-		return nil
+		h.mu.Unlock()
+		if next == nil {
+			return nil, nil
+		}
+		return next(hello)
 	}
 	return cfg, h
 }
@@ -319,7 +354,7 @@ func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes)
 			if err != nil {
 				return
 			}
-			go serveNativeTLSConn(c.(*tls.Conn))
+			go serveNativeTLSConn(c.(*tls.Conn), handshakes)
 		}
 	}()
 	return ln.Addr().String(), handshakes
@@ -327,7 +362,7 @@ func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes)
 
 // serveNativeTLSConn returns when the client closes the connection, or when the
 // deadline expires.
-func serveNativeTLSConn(conn *tls.Conn) {
+func serveNativeTLSConn(conn *tls.Conn, handshakes *tlsHandshakes) {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return
@@ -335,6 +370,7 @@ func serveNativeTLSConn(conn *tls.Conn) {
 	if err := conn.Handshake(); err != nil {
 		return
 	}
+	handshakes.complete(conn.RemoteAddr().String(), conn.ConnectionState().CurveID)
 
 	// An old protocol revision keeps the hello short: the client reads no field
 	// after the version patch, and it sends no addendum.
@@ -360,6 +396,9 @@ func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes) {
 	t.Helper()
 	cfg, handshakes := recordTLSHandshakes(cfg)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The server calls the handler after the TLS handshake of the
+		// connection completed.
+		handshakes.complete(r.RemoteAddr, r.TLS.CurveID)
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -372,6 +411,8 @@ func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes) {
 		_, _ = w.Write(body)
 	}))
 	srv.TLS = cfg
+	// The failure cases cause TLS handshake errors on purpose.
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	return srv.Listener.Addr().String(), handshakes
