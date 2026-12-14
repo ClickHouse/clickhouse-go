@@ -39,6 +39,15 @@ func Test2315(t *testing.T) {
 		if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 8, 0) {
 			t.Skip("unsupported clickhouse version for JSON type")
 		}
+		// The JSON type came in 24.8, but "j.@path" came later and not in every
+		// version the tests run against, so ask the server first (no arguments,
+		// so nothing is bound).
+		var probe string
+		if err := conn.QueryRow(context.Background(),
+			`SELECT toString(j.@a) FROM (SELECT CAST('{"a":{"b":1}}' AS JSON) AS j)`,
+		).Scan(&probe); err != nil {
+			t.Skipf("server does not read j.@path: %v", err)
+		}
 		t.Run("clickhouse", func(t *testing.T) {
 			test2315(t, func(ctx context.Context, query string, args ...any) issue2315Row {
 				return conn.QueryRow(ctx, query, args...)
