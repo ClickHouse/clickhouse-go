@@ -296,10 +296,13 @@ func isNameChar(ch byte) bool {
 //
 // The FORMAT clause is looked for at the top level, outside parentheses,
 // quotes and comments, after the table name and before any VALUES, SELECT,
-// WITH or FROM: a FORMAT that follows INTO, TABLE, FUNCTION, '.', '@', '='
-// or ',' is a name or a value, not the clause. An INSERT ... SELECT ... FROM
-// input(...) FORMAT <name> statement is not recognized, so it is bound in
-// full as before.
+// WITH or FROM. The token after INTO, TABLE, FUNCTION, '.', '@', '=' or ',' is
+// a name or a value, not a keyword, and it does not make the token after it a
+// name: in INSERT INTO db.table SELECT, the table is named table and SELECT
+// starts the query. As in the server parser, TABLE and FUNCTION right after
+// INTO, and FUNCTION right after that TABLE, are keywords. An
+// INSERT ... SELECT ... FROM input(...) FORMAT <name> statement is not
+// recognized, so it is bound in full as before.
 func insertDataStart(query string) int {
 	start, end := nextBindToken(query, 0)
 	if !strings.EqualFold(query[start:end], "INSERT") {
@@ -307,7 +310,9 @@ func insertDataStart(query string) int {
 	}
 	var (
 		depth int
-		prev  = "INSERT"
+		// prev is the token before tok, or "" if that token was a name or a
+		// value that a keyword or an operator before it asked for.
+		prev = "INSERT"
 	)
 	for end < len(query) {
 		start, end = nextBindToken(query, end)
@@ -326,24 +331,34 @@ func insertDataStart(query string) int {
 		if depth > 0 {
 			continue
 		}
+		switch {
+		case tok == "@" || tok == ".":
+			// The name after it is part of the same name or placeholder.
+			prev = tok
+			continue
+		case prev == "INTO" && (tok == "TABLE" || tok == "FUNCTION"), prev == "TABLE" && tok == "FUNCTION":
+			prev = tok
+			continue
+		}
 		switch prev {
 		case "INTO", "TABLE", "FUNCTION", ".", "@", "=", ",":
 			// tok is a name or a value.
-		default:
-			switch tok {
-			case "VALUES", "SELECT", "WITH", "FROM", ";":
-				return len(query)
-			case "FORMAT":
-				nameStart, nameEnd := nextBindToken(query, end)
-				name := query[nameStart:nameEnd]
-				if len(name) > 2 && (name[0] == '`' || name[0] == '"') && name[len(name)-1] == name[0] {
-					name = name[1 : len(name)-1]
-				}
-				if !formatNameMatch.MatchString(name) || strings.EqualFold(name, "Values") {
-					return len(query)
-				}
-				return nameEnd
+			prev = ""
+			continue
+		}
+		switch tok {
+		case "VALUES", "SELECT", "WITH", "FROM", ";":
+			return len(query)
+		case "FORMAT":
+			nameStart, nameEnd := nextBindToken(query, end)
+			name := query[nameStart:nameEnd]
+			if len(name) > 2 && (name[0] == '`' || name[0] == '"') && name[len(name)-1] == name[0] {
+				name = name[1 : len(name)-1]
 			}
+			if !formatNameMatch.MatchString(name) || strings.EqualFold(name, "Values") {
+				return len(query)
+			}
+			return nameEnd
 		}
 		prev = tok
 	}
