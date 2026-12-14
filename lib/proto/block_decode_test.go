@@ -21,9 +21,12 @@ func blockHeader(numCols, numRows uint64) []byte {
 
 // TestBlockDecodeUntrustedColumnCount checks that a column count from the
 // stream does not size an allocation: a block that declares many columns and
-// then ends fails, without reserving memory for the count (#2216).
+// then ends fails, without reserving memory for the count (#2216). The counts
+// up to maxBlockColumns pass the column limit and reach the capped
+// allocations, where reserving the count would take more than 8 MiB; the
+// larger counts check the limit itself.
 func TestBlockDecodeUntrustedColumnCount(t *testing.T) {
-	for _, numCols := range []uint64{1 << 22, 1 << 40, 1 << 62, math.MaxInt64 + 1, math.MaxUint64} {
+	for _, numCols := range []uint64{1 << 19, maxBlockColumns, 1 << 22, 1 << 40, 1 << 62, math.MaxInt64 + 1, math.MaxUint64} {
 		var before, after runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&before)
@@ -31,6 +34,10 @@ func TestBlockDecodeUntrustedColumnCount(t *testing.T) {
 		err := block.Decode(chproto.NewReader(bytes.NewReader(blockHeader(numCols, 1))), DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION)
 		runtime.ReadMemStats(&after)
 		require.Error(t, err, numCols)
+		if numCols <= maxBlockColumns {
+			// The block ends where the first column should start.
+			require.NotContains(t, err.Error(), "suspiciously many", numCols)
+		}
 		require.Less(t, after.TotalAlloc-before.TotalAlloc, uint64(1<<20), "count %d", numCols)
 	}
 }
