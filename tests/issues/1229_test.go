@@ -195,6 +195,56 @@ func TestQueryBudgetExceeded(t *testing.T) {
 		assert.False(t, queryBudgetExceeded(activeCtx, context.DeadlineExceeded))
 		assert.False(t, queryBudgetExceeded(context.Background(), context.DeadlineExceeded))
 	})
+
+	futureCtx, futureCancel := context.WithTimeout(context.Background(), time.Hour)
+	defer futureCancel()
+
+	serverException := &clickhouse.Exception{
+		Code:    159,
+		Name:    "DB::Exception",
+		Message: "Timeout exceeded",
+	}
+	wrappedSocketTimeout := fmt.Errorf("query processing: failed to read packet: %w", &net.OpError{
+		Op:  "read",
+		Net: "tcp",
+		Err: os.ErrDeadlineExceeded,
+	})
+
+	cases := []struct {
+		name    string
+		expired bool
+		err     error
+		want    bool
+	}{
+		{
+			name:    "server exception on expired context",
+			expired: true,
+			err:     serverException,
+			want:    false,
+		},
+		{
+			name:    "wrapped socket timeout on future deadline",
+			expired: false,
+			err:     wrappedSocketTimeout,
+			want:    false,
+		},
+		{
+			name:    "wrapped socket timeout on expired context",
+			expired: true,
+			err:     wrappedSocketTimeout,
+			want:    true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := futureCtx
+			if tc.expired {
+				ctx = expiredCtx
+			}
+			assert.Equal(t, tc.want, queryBudgetExceeded(ctx, tc.err))
+		})
+	}
 }
 
 func queryTimeoutCause(budget time.Duration) error {
