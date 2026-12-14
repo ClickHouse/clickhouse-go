@@ -34,6 +34,9 @@ func Test1229(t *testing.T) {
 		})
 	)
 	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, conn.Close())
+	})
 	ctx := context.Background()
 	const ddl = "CREATE TABLE IF NOT EXISTS test_1229 (`test1` String, `test2` String) Engine = MergeTree ORDER BY tuple()"
 	require.NoError(t, conn.Exec(ctx, ddl))
@@ -51,7 +54,7 @@ func Test1229(t *testing.T) {
 
 	wg := new(sync.WaitGroup)
 	const selectQuery = "SELECT test1, test2 FROM test_1229"
-	errTestQueryTimeout := fmt.Errorf("Test1229: query budget %s exceeded", queryTimeout)
+	errTestQueryTimeout := queryTimeoutCause(queryTimeout)
 	for i := 0; i < concurrency; i++ {
 		wg.Add(1)
 		go func() {
@@ -62,12 +65,12 @@ func Test1229(t *testing.T) {
 			// Query returns nil rows on every error path, so Close only after a successful Query.
 			if err != nil {
 				if !queryBudgetExceeded(withTimeoutCtx, err) {
-					require.NoErrorf(t, err, "query failed; ctx cause=%v", context.Cause(withTimeoutCtx))
+					assert.NoErrorf(t, err, "query failed; ctx cause=%v", context.Cause(withTimeoutCtx))
 				}
 				return
 			}
 			if closeErr := rows.Close(); closeErr != nil && !queryBudgetExceeded(withTimeoutCtx, closeErr) {
-				require.NoErrorf(t, closeErr, "rows.Close failed; ctx cause=%v", context.Cause(withTimeoutCtx))
+				assert.NoErrorf(t, closeErr, "rows.Close failed; ctx cause=%v", context.Cause(withTimeoutCtx))
 			}
 		}()
 	}
@@ -98,6 +101,104 @@ func Test1229(t *testing.T) {
 			assert.Zerof(ct, openConnections, "open connections: %d", openConnections)
 		}, time.Second*5, time.Millisecond*10)
 	})
+
+	// PrepareBatch holds the single pool slot until Abort, so the second query
+	// deterministically expires during acquisition without streaming rows.
+	t.Run("acquisition query budget", func(t *testing.T) {
+		oneSlotConn, err := clickhouse_tests.GetConnectionTCPWithOptions("issues", clickhouse.Settings{
+			"max_execution_time": 60,
+		}, nil, &clickhouse.Compression{
+			Method: clickhouse.CompressionLZ4,
+		}, func(o *clickhouse.Options) {
+			o.MaxOpenConns = 1
+			o.MaxIdleConns = 1
+			if o.DialTimeout < time.Second {
+				o.DialTimeout = time.Second
+			}
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			assert.NoError(t, oneSlotConn.Close())
+		})
+
+		batch, err := oneSlotConn.PrepareBatch(ctx, "INSERT INTO test_1229")
+		require.NoError(t, err)
+		aborted := false
+		t.Cleanup(func() {
+			if !aborted {
+				assert.NoError(t, batch.Abort())
+			}
+		})
+		require.Equal(t, 1, oneSlotConn.Stats().Open)
+
+		const budget = 50 * time.Millisecond
+		cause := queryTimeoutCause(budget)
+		budgetCtx, cancel := context.WithTimeoutCause(ctx, budget, cause)
+		defer cancel()
+
+		rows, err := oneSlotConn.Query(budgetCtx, selectQuery)
+		if rows != nil {
+			assert.NoError(t, rows.Close())
+		}
+		require.Nil(t, rows)
+		require.ErrorIs(t, err, cause)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Truef(t, queryBudgetExceeded(budgetCtx, err), "expected acquisition budget timeout, got err=%v; ctx cause=%v", err, context.Cause(budgetCtx))
+
+		require.NoError(t, batch.Abort())
+		aborted = true
+
+		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
+			openConnections := oneSlotConn.Stats().Open
+			assert.Zerof(ct, openConnections, "open connections: %d", openConnections)
+		}, time.Second*5, time.Millisecond*10)
+	})
+}
+
+func TestQueryBudgetExceeded(t *testing.T) {
+	const budget = time.Millisecond
+	cause := queryTimeoutCause(budget)
+	expiredCtx, cancel := context.WithTimeoutCause(context.Background(), budget, cause)
+	defer cancel()
+	<-expiredCtx.Done()
+
+	t.Run("expired acquisition timeout cause", func(t *testing.T) {
+		acquireErr := context.Cause(expiredCtx)
+		require.ErrorIs(t, acquireErr, cause)
+		require.ErrorIs(t, acquireErr, context.DeadlineExceeded)
+		assert.True(t, queryBudgetExceeded(expiredCtx, acquireErr))
+
+		// Mirror acquire deriving a child WithTimeoutCause with DialTimeout.
+		acquireCtx, acquireCancel := context.WithTimeoutCause(expiredCtx, time.Second, clickhouse.ErrAcquireConnTimeout)
+		defer acquireCancel()
+		derivedErr := context.Cause(acquireCtx)
+		require.ErrorIs(t, derivedErr, cause)
+		assert.True(t, queryBudgetExceeded(expiredCtx, derivedErr))
+	})
+
+	t.Run("nil error", func(t *testing.T) {
+		assert.False(t, queryBudgetExceeded(expiredCtx, nil))
+		assert.False(t, queryBudgetExceeded(context.Background(), nil))
+	})
+
+	t.Run("unrelated errors", func(t *testing.T) {
+		assert.False(t, queryBudgetExceeded(expiredCtx, errors.New("connection reset by peer")))
+		assert.False(t, queryBudgetExceeded(expiredCtx, fmt.Errorf("Test1229: query budget %s exceeded", budget)))
+	})
+
+	t.Run("unexpired context", func(t *testing.T) {
+		activeCause := queryTimeoutCause(time.Hour)
+		activeCtx, activeCancel := context.WithTimeoutCause(context.Background(), time.Hour, activeCause)
+		defer activeCancel()
+
+		assert.False(t, queryBudgetExceeded(activeCtx, activeCause))
+		assert.False(t, queryBudgetExceeded(activeCtx, context.DeadlineExceeded))
+		assert.False(t, queryBudgetExceeded(context.Background(), context.DeadlineExceeded))
+	})
+}
+
+func queryTimeoutCause(budget time.Duration) error {
+	return fmt.Errorf("Test1229: query budget %s exceeded: %w", budget, context.DeadlineExceeded)
 }
 
 // queryBudgetExceeded reports whether err is the client query budget expiring:
