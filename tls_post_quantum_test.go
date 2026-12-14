@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,10 +26,12 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 )
 
-// TestTLSKeyExchangeGroup checks the key exchange group of the TLS handshake
-// with the crypto/tls defaults. A server that accepts only the hybrid
-// post-quantum group X25519MLKEM768 must get a completed handshake with that
-// group. A server that accepts only the classical X25519 must still get a
+// TestTLSKeyExchangeGroup checks the key exchange of the TLS handshake. The
+// client must offer the same groups as a crypto/tls client with the same
+// CurvePreferences: the crypto/tls defaults when the user sets none, else the
+// groups of the user. With the defaults, a server that accepts the hybrid
+// post-quantum group X25519MLKEM768 must negotiate it, also when it accepts the
+// classical X25519 too. A server that accepts only X25519 must still get a
 // completed handshake, with X25519.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	const dialTimeout = 5 * time.Second
@@ -38,7 +41,7 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		name      string
 		protocol  Protocol
 		dsnScheme string
-		serve     func(*testing.T, *tls.Config) (string, <-chan tls.CurveID)
+		serve     func(*testing.T, *tls.Config) (string, *tlsHandshakes)
 	}{
 		{"native", Native, "clickhouse", serveNativeTLSHello},
 		{"http", HTTP, "https", serveHTTPTLSHello},
@@ -47,38 +50,45 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	// hello. The TLS configuration comes from Options.TLS or from a DSN with
 	// secure=true.
 	entryPoints := []struct {
-		name    string
-		connect func(t *testing.T, protocol Protocol, dsnScheme, addr string) error
+		name string
+		// userTLS is true when the user gives the tls.Config, and can thus set
+		// its CurvePreferences.
+		userTLS bool
+		connect func(t *testing.T, protocol Protocol, dsnScheme, addr string, curves []tls.CurveID) error
 	}{
 		{
-			name: "Open/Options.TLS",
-			connect: func(t *testing.T, protocol Protocol, _, addr string) error {
+			name:    "Open/Options.TLS",
+			userTLS: true,
+			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
 				return connectOpen(t, &Options{
 					Addr:        []string{addr},
 					Protocol:    protocol,
-					TLS:         &tls.Config{RootCAs: roots},
+					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
 					DialTimeout: dialTimeout,
 				})
 			},
 		},
 		{
-			name: "Open/ParseDSN",
-			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string) error {
+			name:    "Open/ParseDSN",
+			userTLS: true,
+			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string, curves []tls.CurveID) error {
 				opt, err := ParseDSN(fmt.Sprintf("%s://%s?secure=true", dsnScheme, addr))
 				require.NoError(t, err)
 				require.NotNil(t, opt.TLS)
 				opt.TLS.RootCAs = roots
+				opt.TLS.CurvePreferences = curves
 				opt.DialTimeout = dialTimeout
 				return connectOpen(t, opt)
 			},
 		},
 		{
-			name: "OpenDB/Options.TLS",
-			connect: func(t *testing.T, protocol Protocol, _, addr string) error {
+			name:    "OpenDB/Options.TLS",
+			userTLS: true,
+			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
 				return connectSQL(t, OpenDB(&Options{
 					Addr:        []string{addr},
 					Protocol:    protocol,
-					TLS:         &tls.Config{RootCAs: roots},
+					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
 					DialTimeout: dialTimeout,
 				}), dialTimeout)
 			},
@@ -87,43 +97,86 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			// sql.Open takes only a DSN, and a DSN cannot name a CA, so the
 			// client does not verify the certificate here.
 			name: "sql.Open/DSN",
-			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string) error {
+			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string, _ []tls.CurveID) error {
 				db, err := sql.Open("clickhouse", fmt.Sprintf("%s://%s?secure=true&skip_verify=true&dial_timeout=%s", dsnScheme, addr, dialTimeout))
 				require.NoError(t, err)
 				return connectSQL(t, db, dialTimeout)
 			},
 		},
 	}
-	groups := []struct {
-		name  string
-		group tls.CurveID
+	cases := []struct {
+		name         string
+		serverGroups []tls.CurveID
+		// clientGroups is the CurvePreferences of the user. Nil means the
+		// crypto/tls defaults.
+		clientGroups []tls.CurveID
+		want         tls.CurveID
 	}{
-		{"hybrid post-quantum only", tls.X25519MLKEM768},
-		{"classical X25519 only", tls.X25519},
+		{
+			name:         "default/server hybrid post-quantum only",
+			serverGroups: []tls.CurveID{tls.X25519MLKEM768},
+			want:         tls.X25519MLKEM768,
+		},
+		{
+			name:         "default/server classical X25519 only",
+			serverGroups: []tls.CurveID{tls.X25519},
+			want:         tls.X25519,
+		},
+		{
+			name:         "default/server hybrid and X25519",
+			serverGroups: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			want:         tls.X25519MLKEM768,
+		},
+		{
+			name:         "user X25519/server hybrid and X25519",
+			serverGroups: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			clientGroups: []tls.CurveID{tls.X25519},
+			want:         tls.X25519,
+		},
 	}
 
-	for _, p := range protocols {
-		for _, e := range entryPoints {
-			for _, g := range groups {
-				t.Run(p.name+"/"+e.name+"/"+g.name, func(t *testing.T) {
-					addr, negotiated := p.serve(t, &tls.Config{
+	for _, c := range cases {
+		wantOffered := offeredGroups(t, cert, roots, c.clientGroups, dialTimeout)
+		for _, p := range protocols {
+			for _, e := range entryPoints {
+				if c.clientGroups != nil && !e.userTLS {
+					continue
+				}
+				t.Run(p.name+"/"+e.name+"/"+c.name, func(t *testing.T) {
+					addr, handshakes := p.serve(t, &tls.Config{
 						Certificates:     []tls.Certificate{cert},
 						MinVersion:       tls.VersionTLS13,
-						CurvePreferences: []tls.CurveID{g.group},
+						CurvePreferences: c.serverGroups,
 					})
 
-					require.NoError(t, e.connect(t, p.protocol, p.dsnScheme, addr))
+					require.NoError(t, e.connect(t, p.protocol, p.dsnScheme, addr, c.clientGroups))
 
-					select {
-					case got := <-negotiated:
-						require.Equal(t, g.group, got, "negotiated %s, want %s", got, g.group)
-					case <-time.After(dialTimeout):
-						t.Fatal("the server reported no completed TLS handshake")
-					}
+					offered := receive(t, handshakes.offered, dialTimeout)
+					require.Equal(t, wantOffered, offered, "offered %v, want %v", offered, wantOffered)
+					negotiated := receive(t, handshakes.negotiated, dialTimeout)
+					require.Equal(t, c.want, negotiated, "negotiated %s, want %s", negotiated, c.want)
 				})
 			}
 		}
 	}
+}
+
+// offeredGroups returns the key exchange groups that a crypto/tls client with
+// the given CurvePreferences offers in its ClientHello.
+func offeredGroups(t *testing.T, cert tls.Certificate, roots *x509.CertPool, curves []tls.CurveID, timeout time.Duration) []tls.CurveID {
+	t.Helper()
+	addr, handshakes := serveNativeTLSHello(t, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+	})
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: timeout},
+		Config:    &tls.Config{RootCAs: roots, CurvePreferences: curves},
+	}
+	conn, err := dialer.Dial("tcp", addr)
+	require.NoError(t, err)
+	require.NoError(t, conn.Close())
+	return receive(t, handshakes.offered, timeout)
 }
 
 // connectOpen opens a connection with the native API.
@@ -173,16 +226,55 @@ func newTLSTestCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
 }
 
-// serveNativeTLSHello starts a TLS listener that answers the native protocol
-// hello with server version 26.9.1. It sends the key exchange group of each
-// completed TLS handshake to the returned channel.
-func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, <-chan tls.CurveID) {
+// tlsHandshakes reports the TLS handshakes of a test server: the key exchange
+// groups that each ClientHello offers, and the group of each completed
+// handshake. A value that does not fit into the buffer is dropped.
+type tlsHandshakes struct {
+	offered    chan []tls.CurveID
+	negotiated chan tls.CurveID
+}
+
+// recordTLSHandshakes returns a copy of cfg that sends the groups of each
+// ClientHello to the offered channel of the returned tlsHandshakes.
+func recordTLSHandshakes(cfg *tls.Config) (*tls.Config, *tlsHandshakes) {
+	handshakes := &tlsHandshakes{
+		offered:    make(chan []tls.CurveID, 4),
+		negotiated: make(chan tls.CurveID, 4),
+	}
+	cfg = cfg.Clone()
+	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+		select {
+		case handshakes.offered <- slices.Clone(hello.SupportedCurves):
+		default:
+		}
+		return nil, nil
+	}
+	return cfg, handshakes
+}
+
+// receive returns the next value of ch. It fails the test when no value comes
+// before the timeout.
+func receive[T any](t *testing.T, ch <-chan T, timeout time.Duration) T {
 	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(timeout):
+		t.Fatal("the test server reported no TLS handshake")
+		var zero T
+		return zero
+	}
+}
+
+// serveNativeTLSHello starts a TLS listener that answers the native protocol
+// hello with server version 26.9.1.
+func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes) {
+	t.Helper()
+	cfg, handshakes := recordTLSHandshakes(cfg)
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = ln.Close() })
 
-	negotiated := make(chan tls.CurveID, 4)
 	// The accept loop stops when the cleanup closes the listener.
 	go func() {
 		for {
@@ -190,10 +282,10 @@ func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, <-chan tls.Curv
 			if err != nil {
 				return
 			}
-			go serveNativeTLSConn(c.(*tls.Conn), negotiated)
+			go serveNativeTLSConn(c.(*tls.Conn), handshakes.negotiated)
 		}
 	}()
-	return ln.Addr().String(), negotiated
+	return ln.Addr().String(), handshakes
 }
 
 // serveNativeTLSConn returns when the client closes the connection, or when the
@@ -230,14 +322,13 @@ func serveNativeTLSConn(conn *tls.Conn, negotiated chan<- tls.CurveID) {
 }
 
 // serveHTTPTLSHello starts an HTTPS server that answers each request with the
-// result of the server hello query. It sends the key exchange group of the TLS
-// connection of each request to the returned channel.
-func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, <-chan tls.CurveID) {
+// result of the server hello query.
+func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes) {
 	t.Helper()
-	negotiated := make(chan tls.CurveID, 4)
+	cfg, handshakes := recordTLSHandshakes(cfg)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		select {
-		case negotiated <- r.TLS.CurveID:
+		case handshakes.negotiated <- r.TLS.CurveID:
 		default:
 		}
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
@@ -254,5 +345,5 @@ func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, <-chan tls.CurveI
 	srv.TLS = cfg
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	return srv.Listener.Addr().String(), negotiated
+	return srv.Listener.Addr().String(), handshakes
 }
