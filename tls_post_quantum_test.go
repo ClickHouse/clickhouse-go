@@ -76,7 +76,9 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 				require.NoError(t, err)
 				require.NotNil(t, opt.TLS)
 				opt.TLS.RootCAs = roots
-				opt.TLS.CurvePreferences = curves
+				if curves != nil {
+					opt.TLS.CurvePreferences = curves
+				}
 				opt.DialTimeout = dialTimeout
 				return connectOpen(t, opt)
 			},
@@ -91,6 +93,18 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
 					DialTimeout: dialTimeout,
 				}), dialTimeout)
+			},
+		},
+		{
+			name:    "sql.OpenDB/Connector",
+			userTLS: true,
+			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
+				return connectSQL(t, sql.OpenDB(Connector(&Options{
+					Addr:        []string{addr},
+					Protocol:    protocol,
+					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
+					DialTimeout: dialTimeout,
+				})), dialTimeout)
 			},
 		},
 		{
@@ -133,16 +147,22 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			clientGroups: []tls.CurveID{tls.X25519},
 			want:         tls.X25519,
 		},
+		{
+			name:         "user hybrid and X25519/server classical X25519 only",
+			serverGroups: []tls.CurveID{tls.X25519},
+			clientGroups: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			want:         tls.X25519,
+		},
 	}
 
 	for _, c := range cases {
-		wantOffered := offeredGroups(t, cert, roots, c.clientGroups, dialTimeout)
 		for _, p := range protocols {
 			for _, e := range entryPoints {
 				if c.clientGroups != nil && !e.userTLS {
 					continue
 				}
 				t.Run(p.name+"/"+e.name+"/"+c.name, func(t *testing.T) {
+					wantOffered := offeredGroups(t, cert, roots, c.clientGroups, dialTimeout)
 					addr, handshakes := p.serve(t, &tls.Config{
 						Certificates:     []tls.Certificate{cert},
 						MinVersion:       tls.VersionTLS13,
