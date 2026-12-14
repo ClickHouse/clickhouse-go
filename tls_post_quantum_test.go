@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -32,7 +33,9 @@ import (
 // groups of the user. With the defaults, a server that accepts the hybrid
 // post-quantum group X25519MLKEM768 must negotiate it, also when it accepts the
 // classical X25519 too. A server that accepts only X25519 must still get a
-// completed handshake, with X25519.
+// completed handshake, with X25519. Each connect sends exactly one ClientHello:
+// the client does not try again with other groups, also when the server
+// refuses all groups of the user.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	const dialTimeout = 5 * time.Second
 	cert, roots := newTLSTestCertificate(t)
@@ -124,7 +127,9 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		// clientGroups is the CurvePreferences of the user. Nil means the
 		// crypto/tls defaults.
 		clientGroups []tls.CurveID
-		want         tls.CurveID
+		// want is the negotiated group. Zero means that the handshake must
+		// fail.
+		want tls.CurveID
 	}{
 		{
 			name:         "default/server hybrid post-quantum only",
@@ -153,6 +158,11 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			clientGroups: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 			want:         tls.X25519,
 		},
+		{
+			name:         "user hybrid only/server classical X25519 only",
+			serverGroups: []tls.CurveID{tls.X25519},
+			clientGroups: []tls.CurveID{tls.X25519MLKEM768},
+		},
 	}
 
 	for _, c := range cases {
@@ -169,12 +179,22 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 						CurvePreferences: c.serverGroups,
 					})
 
-					require.NoError(t, e.connect(t, p.protocol, p.dsnScheme, addr, c.clientGroups))
+					err := e.connect(t, p.protocol, p.dsnScheme, addr, c.clientGroups)
+					if c.want == 0 {
+						require.Error(t, err)
+					} else {
+						require.NoError(t, err)
+					}
 
-					offered := receive(t, handshakes.offered, dialTimeout)
-					require.Equal(t, wantOffered, offered, "offered %v, want %v", offered, wantOffered)
-					negotiated := receive(t, handshakes.negotiated, dialTimeout)
-					require.Equal(t, c.want, negotiated, "negotiated %s, want %s", negotiated, c.want)
+					// A test server records a handshake before it sends data or a
+					// handshake failure, and connect waits for one of the two.
+					offered, negotiated := handshakes.get()
+					require.Equal(t, [][]tls.CurveID{wantOffered}, offered, "the groups of each ClientHello")
+					if c.want == 0 {
+						require.Empty(t, negotiated, "completed handshakes")
+						return
+					}
+					require.Equal(t, []tls.CurveID{c.want}, negotiated, "the group of each completed handshake")
 				})
 			}
 		}
@@ -196,23 +216,23 @@ func offeredGroups(t *testing.T, cert tls.Certificate, roots *x509.CertPool, cur
 	conn, err := dialer.Dial("tcp", addr)
 	require.NoError(t, err)
 	require.NoError(t, conn.Close())
-	return receive(t, handshakes.offered, timeout)
+	offered, _ := handshakes.get()
+	require.Len(t, offered, 1)
+	return offered[0]
 }
 
-// connectOpen opens a connection with the native API.
 func connectOpen(t *testing.T, opt *Options) error {
 	t.Helper()
 	conn, err := Open(opt)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = conn.Close() })
+	t.Cleanup(func() { require.NoError(t, conn.Close()) })
 	_, err = conn.ServerVersion()
 	return err
 }
 
-// connectSQL opens a connection of db.
 func connectSQL(t *testing.T, db *sql.DB, timeout time.Duration) error {
 	t.Helper()
-	t.Cleanup(func() { _ = db.Close() })
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	conn, err := db.Conn(ctx)
@@ -246,44 +266,41 @@ func newTLSTestCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
 }
 
-// tlsHandshakes reports the TLS handshakes of a test server: the key exchange
+// tlsHandshakes records the TLS handshakes of a test server: the key exchange
 // groups that each ClientHello offers, and the group of each completed
-// handshake. A value that does not fit into the buffer is dropped.
+// handshake.
 type tlsHandshakes struct {
-	offered    chan []tls.CurveID
-	negotiated chan tls.CurveID
+	mu         sync.Mutex
+	offered    [][]tls.CurveID
+	negotiated []tls.CurveID
 }
 
-// recordTLSHandshakes returns a copy of cfg that sends the groups of each
-// ClientHello to the offered channel of the returned tlsHandshakes.
+// get returns the handshakes that the server recorded until now.
+func (h *tlsHandshakes) get() (offered [][]tls.CurveID, negotiated []tls.CurveID) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.offered), slices.Clone(h.negotiated)
+}
+
+// recordTLSHandshakes returns a copy of cfg that records each handshake of the
+// server. The server calls GetConfigForClient when it reads a ClientHello, and
+// VerifyConnection before it completes a handshake.
 func recordTLSHandshakes(cfg *tls.Config) (*tls.Config, *tlsHandshakes) {
-	handshakes := &tlsHandshakes{
-		offered:    make(chan []tls.CurveID, 4),
-		negotiated: make(chan tls.CurveID, 4),
-	}
+	h := &tlsHandshakes{}
 	cfg = cfg.Clone()
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
-		select {
-		case handshakes.offered <- slices.Clone(hello.SupportedCurves):
-		default:
-		}
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.offered = append(h.offered, slices.Clone(hello.SupportedCurves))
 		return nil, nil
 	}
-	return cfg, handshakes
-}
-
-// receive returns the next value of ch. It fails the test when no value comes
-// before the timeout.
-func receive[T any](t *testing.T, ch <-chan T, timeout time.Duration) T {
-	t.Helper()
-	select {
-	case v := <-ch:
-		return v
-	case <-time.After(timeout):
-		t.Fatal("the test server reported no TLS handshake")
-		var zero T
-		return zero
+	cfg.VerifyConnection = func(state tls.ConnectionState) error {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.negotiated = append(h.negotiated, state.CurveID)
+		return nil
 	}
+	return cfg, h
 }
 
 // serveNativeTLSHello starts a TLS listener that answers the native protocol
@@ -293,7 +310,7 @@ func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes)
 	cfg, handshakes := recordTLSHandshakes(cfg)
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = ln.Close() })
+	t.Cleanup(func() { require.NoError(t, ln.Close()) })
 
 	// The accept loop stops when the cleanup closes the listener.
 	go func() {
@@ -302,7 +319,7 @@ func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes)
 			if err != nil {
 				return
 			}
-			go serveNativeTLSConn(c.(*tls.Conn), handshakes.negotiated)
+			go serveNativeTLSConn(c.(*tls.Conn))
 		}
 	}()
 	return ln.Addr().String(), handshakes
@@ -310,17 +327,13 @@ func serveNativeTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes)
 
 // serveNativeTLSConn returns when the client closes the connection, or when the
 // deadline expires.
-func serveNativeTLSConn(conn *tls.Conn, negotiated chan<- tls.CurveID) {
+func serveNativeTLSConn(conn *tls.Conn) {
 	defer conn.Close()
 	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
 		return
 	}
 	if err := conn.Handshake(); err != nil {
 		return
-	}
-	select {
-	case negotiated <- conn.ConnectionState().CurveID:
-	default:
 	}
 
 	// An old protocol revision keeps the hello short: the client reads no field
@@ -347,10 +360,6 @@ func serveHTTPTLSHello(t *testing.T, cfg *tls.Config) (string, *tlsHandshakes) {
 	t.Helper()
 	cfg, handshakes := recordTLSHandshakes(cfg)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case handshakes.negotiated <- r.TLS.CurveID:
-		default:
-		}
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
