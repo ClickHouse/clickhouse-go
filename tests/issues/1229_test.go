@@ -88,13 +88,10 @@ func Test1229(t *testing.T) {
 
 		const streamQuery = "SELECT sleepEachRow(0.001) FROM system.numbers LIMIT 1000 SETTINGS max_block_size=10"
 		rows, err := conn.Query(budgetCtx, streamQuery)
-		if err != nil {
-			if !queryBudgetExceeded(budgetCtx, err) {
-				require.NoErrorf(t, err, "query failed; ctx cause=%v", context.Cause(budgetCtx))
-			}
-		} else if closeErr := rows.Close(); closeErr != nil && !queryBudgetExceeded(budgetCtx, closeErr) {
-			require.NoErrorf(t, closeErr, "rows.Close failed; ctx cause=%v", context.Cause(budgetCtx))
+		if err == nil {
+			err = rows.Close()
 		}
+		require.Truef(t, queryBudgetExceeded(budgetCtx, err), "expected query budget timeout, got err=%v; ctx cause=%v", err, context.Cause(budgetCtx))
 
 		assert.EventuallyWithT(t, func(ct *assert.CollectT) {
 			openConnections := conn.Stats().Open
