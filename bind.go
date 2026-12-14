@@ -477,17 +477,21 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 		}
 	}
 
+	// prevToken is the index of the last byte of the token before i: the last
+	// byte that is not whitespace and not part of a comment, or -1.
+	prevToken := -1
+	accounts := isAccountStatement(query)
 	for i := 0; i < len(query); i++ {
 		if end := state.skipHeredoc(query, i); end > i {
 			i = end
+			prevToken = end
 			continue
 		}
 		// A named placeholder is "@" followed by at least one name character, and
 		// only counts outside of quoted identifiers, string literals and comments.
-		// An "@" right after a name, a dot or a closing quote is part of other
-		// syntax (the JSON subobject j.@a, the account u1@localhost), not a
-		// placeholder.
-		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) && !atContinuesToken(query, i) {
+		// An "@" that is part of other syntax (the JSON subobject j.@a, the
+		// account u1@localhost) is not a placeholder.
+		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) && !atContinuesToken(query, i, prevToken, accounts) {
 			j := i + 1
 			for j < len(query) && isNameChar(query[j]) {
 				j++
@@ -501,9 +505,15 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 			}
 			lastMatchIndex = j - 1
 			i = j - 1
+			prevToken = i
 			continue
 		}
-		i = state.update(query, i)
+		inComment := state.inLineComment || state.blockComment > 0
+		end := state.update(query, i)
+		if !inComment && !state.inLineComment && state.blockComment == 0 && !isSpace(query[i]) {
+			prevToken = end
+		}
+		i = end
 	}
 
 	// If there were no replacements, quick return without copying the string.
@@ -517,25 +527,145 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 	return string(buf), nil
 }
 
-// atContinuesToken reports whether the "@" at pos directly follows a name
-// character, a dot or a quote that closes a literal or quoted identifier. The
-// server reads such an "@" as part of the syntax around it: j.@a is the JSON
-// subobject a of j, and u1@localhost or 'u1'@localhost is an account name. A
-// placeholder never directly follows any of these. The caller only calls this
-// outside quoted text and comments, so a quote before pos closes a region.
-func atContinuesToken(query string, pos int) bool {
-	if pos == 0 {
+// atContinuesToken reports whether the "@" at pos is part of the syntax around
+// it rather than a placeholder. prevToken is the index of the last byte of the
+// token before pos, skipping whitespace and comments, or -1. The caller only
+// calls this outside quoted text and comments.
+//
+//   - After a dot, "@" starts a JSON subobject path: j.@a reads the subobject a
+//     of j. The server skips whitespace and comments between the tokens, so
+//     j. @a and j./* c */@a are the same path.
+//   - In a statement that names accounts (see isAccountStatement), an "@" right
+//     after a name or a closing quote joins a user name and a host:
+//     u1@localhost, 'u1'@localhost. A keyword such as BY or LIKE right before
+//     the "@" is not a user name, so BY@pw and LIKE@pattern stay placeholders.
+//
+// Everywhere else an "@" right after a word is a placeholder, as in
+// SELECT 'abc' LIKE@pattern.
+func atContinuesToken(query string, pos, prevToken int, accounts bool) bool {
+	if prevToken >= 0 && query[prevToken] == '.' {
+		return true
+	}
+	if !accounts || pos == 0 || prevToken != pos-1 {
 		return false
 	}
 	switch prev := query[pos-1]; prev {
-	case '.':
-		return true
 	case '\'', '"', '`':
 		// An escaped quote outside quoted text opens and closes nothing.
 		return !isEscaped(query, pos-1)
 	default:
-		return isNameChar(prev)
+		if !isNameChar(prev) {
+			return false
+		}
+		start := pos - 1
+		for start > 0 && isNameChar(query[start-1]) {
+			start--
+		}
+		_, keyword := keywordsBeforeValue[strings.ToUpper(query[start:pos])]
+		return !keyword
 	}
+}
+
+// keywordsBeforeValue lists keywords that can come right before a value in a
+// statement that names accounts, such as IDENTIFIED BY@pw or HOST LIKE@pattern.
+// A word in this list right before an "@" is not a user name, so the "@" starts
+// a placeholder.
+var keywordsBeforeValue = map[string]struct{}{
+	"ALL": {}, "AND": {}, "ANY": {}, "AS": {}, "BETWEEN": {}, "BY": {},
+	"CASE": {}, "CONST": {}, "ELSE": {}, "EXCEPT": {}, "FOR": {}, "FROM": {},
+	"ILIKE": {}, "IN": {}, "INTERVAL": {}, "IP": {}, "IS": {}, "LIKE": {},
+	"MAX": {}, "MIN": {}, "NAME": {}, "NOT": {}, "ON": {}, "OR": {},
+	"REGEXP": {}, "SELECT": {}, "THEN": {}, "TO": {}, "UNTIL": {},
+	"USING": {}, "WHEN": {}, "WHERE": {}, "WITH": {},
+}
+
+// isAccountStatement reports whether query is an access control statement,
+// the only kind of statement that names accounts as user@host: CREATE, ALTER,
+// DROP or MOVE of a user, role, quota, row policy or settings profile, GRANT,
+// REVOKE, SHOW GRANTS, SHOW CREATE of an access entity, SET DEFAULT ROLE and
+// EXECUTE AS.
+func isAccountStatement(query string) bool {
+	words := leadingWords(query, 3)
+	if len(words) == 0 {
+		return false
+	}
+	accessEntity := func(i int) bool {
+		if i >= len(words) {
+			return false
+		}
+		switch words[i] {
+		case "USER", "USERS", "ROLE", "ROLES", "QUOTA", "QUOTAS", "POLICY", "POLICIES",
+			"ROW", "SETTINGS", "PROFILE", "PROFILES":
+			return true
+		}
+		return false
+	}
+	switch words[0] {
+	case "GRANT", "REVOKE":
+		return true
+	case "CREATE", "ALTER", "DROP", "MOVE":
+		return accessEntity(1)
+	case "SHOW":
+		return len(words) > 1 && (words[1] == "GRANTS" || words[1] == "ACCESS" ||
+			(words[1] == "CREATE" && accessEntity(2)))
+	case "SET":
+		return len(words) > 1 && words[1] == "DEFAULT"
+	case "EXECUTE":
+		return len(words) > 1 && words[1] == "AS"
+	}
+	return false
+}
+
+// leadingWords returns up to n bare words at the start of query, in upper
+// case, skipping whitespace and comments. It stops at the first token that is
+// not a bare word.
+func leadingWords(query string, n int) []string {
+	var words []string
+	i := 0
+	for i < len(query) && len(words) < n {
+		switch {
+		case isSpace(query[i]):
+			i++
+		case query[i] == '#' || strings.HasPrefix(query[i:], "--"):
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+		case strings.HasPrefix(query[i:], "/*"):
+			depth := 0
+			for i < len(query) {
+				if strings.HasPrefix(query[i:], "/*") {
+					depth++
+					i += 2
+				} else if strings.HasPrefix(query[i:], "*/") {
+					depth--
+					i += 2
+					if depth == 0 {
+						break
+					}
+				} else {
+					i++
+				}
+			}
+		case isNameChar(query[i]) && !isDigit(query[i]):
+			start := i
+			for i < len(query) && isNameChar(query[i]) {
+				i++
+			}
+			words = append(words, strings.ToUpper(query[start:i]))
+		default:
+			return words
+		}
+	}
+	return words
+}
+
+// isSpace reports whether ch is whitespace that separates tokens.
+func isSpace(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '\n', '\r', '\f', '\v':
+		return true
+	}
+	return false
 }
 
 func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, error) {

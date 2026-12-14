@@ -526,6 +526,54 @@ func TestBindNamedAtAfterToken(t *testing.T) {
 			expected: "CREATE USER 'u1'@localhost, `u2`@localhost, \"u3\"@localhost IDENTIFIED BY 's3cret'",
 		},
 		{
+			name:     "json subobject after whitespace",
+			query:    "SELECT j. @a, j.\n\t@b, @a",
+			params:   []any{Named("a", "c")},
+			expected: "SELECT j. @a, j.\n\t@b, 'c'",
+		},
+		{
+			name:     "json subobject after comments",
+			query:    "SELECT j./* c */@a, j. -- c\n@b, j.# c\n @c, j./* /* nested */ */ @d, @a",
+			params:   []any{Named("a", "c")},
+			expected: "SELECT j./* c */@a, j. -- c\n@b, j.# c\n @c, j./* /* nested */ */ @d, 'c'",
+		},
+		{
+			name:     "dot in a string or a comment before a placeholder",
+			query:    "SELECT 'a.' @a, /* . */ @a, `t.`@a",
+			params:   []any{Named("a", 1)},
+			expected: "SELECT 'a.' 1, /* . */ 1, `t.`1",
+		},
+		{
+			name:     "placeholder right after a keyword",
+			query:    "SELECT 'abc' LIKE@pattern, 'abc' ilike@pattern, 1 IN@s, NOT@b",
+			params:   []any{Named("pattern", "a%"), Named("s", []int{1}), Named("b", 0)},
+			expected: "SELECT 'abc' LIKE'a%', 'abc' ilike'a%', 1 IN[1], NOT0",
+		},
+		{
+			name:     "placeholder right after a keyword in an access statement",
+			query:    "CREATE USER u1@localhost IDENTIFIED BY@pw HOST LIKE@host",
+			params:   []any{Named("pw", "s3cret"), Named("host", "%.example.com")},
+			expected: "CREATE USER u1@localhost IDENTIFIED BY's3cret' HOST LIKE'%.example.com'",
+		},
+		{
+			name:     "accounts in grant, revoke and show grants",
+			query:    "/* c */ GRANT SELECT ON db.* TO u1@localhost WITH GRANT OPTION; -- @x\n",
+			params:   []any{Named("x", 1)},
+			expected: "/* c */ GRANT SELECT ON db.* TO u1@localhost WITH GRANT OPTION; -- @x\n",
+		},
+		{
+			name:     "accounts in revoke",
+			query:    "revoke select on db.t from 'u1'@localhost, u2@host2",
+			params:   []any{Named("x", 1)},
+			expected: "revoke select on db.t from 'u1'@localhost, u2@host2",
+		},
+		{
+			name:     "accounts in show grants",
+			query:    "SHOW GRANTS FOR u1@localhost",
+			params:   []any{Named("x", 1)},
+			expected: "SHOW GRANTS FOR u1@localhost",
+		},
+		{
 			name:     "placeholders after operators and punctuation",
 			query:    "SELECT (@a),@a, -@a, x=@a, [@a], {'k':@a}",
 			params:   []any{Named("a", 1)},
@@ -544,6 +592,36 @@ func TestBindNamedAtAfterToken(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.expected, actual)
 		})
+	}
+}
+
+// TestIsAccountStatement checks which statements may name accounts as
+// user@host, so that only those keep an "@" right after a name (#2315).
+func TestIsAccountStatement(t *testing.T) {
+	for query, want := range map[string]bool{
+		"CREATE USER u1@localhost":                  true,
+		"create user if not exists u1@localhost":    true,
+		"ALTER USER u1@localhost":                   true,
+		"DROP USER IF EXISTS u1@localhost":          true,
+		"CREATE ROW POLICY p ON t TO u1@localhost":  true,
+		"CREATE SETTINGS PROFILE p TO u1@localhost": true,
+		"CREATE QUOTA q TO u1@localhost":            true,
+		"GRANT SELECT ON *.* TO u1@localhost":       true,
+		"REVOKE SELECT ON *.* FROM u1@localhost":    true,
+		"SHOW GRANTS FOR u1@localhost":              true,
+		"SHOW CREATE USER u1@localhost":             true,
+		"SET DEFAULT ROLE r TO u1@localhost":        true,
+		"EXECUTE AS u1@localhost":                   true,
+		"-- c\n/* c /* nested */ */ GRANT r TO u@h": true,
+		"SELECT 'abc' LIKE@pattern":                 false,
+		"CREATE TABLE t AS SELECT x@a":              false,
+		"SHOW TABLES LIKE@p":                        false,
+		"SET param_x = 1":                           false,
+		"INSERT INTO t VALUES (@a)":                 false,
+		"(SELECT 1)":                                false,
+		"":                                          false,
+	} {
+		assert.Equal(t, want, isAccountStatement(query), query)
 	}
 }
 
