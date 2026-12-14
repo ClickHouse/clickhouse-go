@@ -198,18 +198,28 @@ func stringLiteralBase(src []byte, quote int) int {
 
 // decodeHexOrBinLiteral returns the bytes of the digits of a hexadecimal
 // (base 16, two digits for each byte) or binary (base 2, eight digits for each
-// byte) string literal, as the server reads them. It reports false if a digit
-// is not valid or if the digits do not make whole bytes, which the server
-// rejects too.
+// byte) string literal, as the server reads them (hexStringDecode and
+// binStringDecode in ClickHouse): digits left over in front of the whole bytes
+// make one more byte, padded with zeros on the left. For binary digits that
+// byte is dropped when it is zero and whole bytes follow it, so b'0' is one
+// zero byte but b'001100001' is "a". It reports false if a digit is not valid,
+// which the server rejects too.
 func decodeHexOrBinLiteral(digits []byte, base int) ([]byte, bool) {
 	width := 2
 	if base == 2 {
 		width = 8
 	}
-	if len(digits)%width != 0 {
-		return nil, false
+	out := make([]byte, 0, (len(digits)+width-1)/width)
+	if lead := len(digits) % width; lead != 0 {
+		b, err := strconv.ParseUint(string(digits[:lead]), base, 8)
+		if err != nil {
+			return nil, false
+		}
+		if base != 2 || b != 0 || lead == len(digits) {
+			out = append(out, byte(b))
+		}
+		digits = digits[lead:]
 	}
-	out := make([]byte, 0, len(digits)/width)
 	for i := 0; i < len(digits); i += width {
 		b, err := strconv.ParseUint(string(digits[i:i+width]), base, 8)
 		if err != nil {

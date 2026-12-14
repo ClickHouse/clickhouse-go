@@ -298,6 +298,12 @@ func TestExtractEnumNamedValuesLiterals(t *testing.T) {
 		{"Enum8(b'01100001' = 5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
 		{"Enum8(B'0110000101100010' = 5)", map[int]string{5: "ab"}},
 		{"Enum8('b' = 6,x'6869')", map[int]string{6: "b", 7: "hi"}},
+		// Digits left over in front of the whole bytes make one more byte,
+		// padded with zeros on the left; a zero binary one is dropped when
+		// whole bytes follow it (ClickHouse hexStringDecode, binStringDecode).
+		{"Enum8(x'616' = 1, x'1' = 2)", map[int]string{1: "\x06\x16", 2: "\x01"}},
+		{"Enum8(b'1100001' = 1, b'0' = 2)", map[int]string{1: "a", 2: "\x00"}},
+		{"Enum8(b'001100001' = 1, b'101100010' = 2)", map[int]string{1: "a", 2: "\x01b"}},
 		{"Enum8('a' = 0x5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
 		{"Enum8('a' = 0X5, 'b' = 6)", map[int]string{5: "a", 6: "b"}},
 		{"Enum8('a' = -0x5, 'b' = 6)", map[int]string{-5: "a", 6: "b"}},
@@ -329,14 +335,13 @@ func TestExtractEnumNamedValuesLiterals(t *testing.T) {
 		require.Error(t, col.AppendRow("61"))
 	})
 
-	// The server rejects these too: digits that are not whole bytes, digits
-	// that are not valid, and underscores that do not separate two decimal
+	// The server rejects these too: digits that are not valid, and underscores that do not separate two decimal
 	// digits.
 	for _, chType := range []string{
-		"Enum8(x'616' = 1)",
 		"Enum8(x'6g' = 1)",
-		"Enum8(b'0110000' = 1)",
+		"Enum8(x'g' = 1)",
 		"Enum8(b'01100002' = 1)",
+		"Enum8(b'2' = 1)",
 		"Enum8('a' = 0x)",
 		"Enum8('a' = 0xG)",
 		"Enum8('a' = 0b102)",
