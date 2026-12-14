@@ -32,6 +32,10 @@ func Test2315(t *testing.T) {
 	require.NoError(t, err)
 	settings := clickhouse_tests.TestClientDefaultSettings(testEnv)
 	settings["allow_experimental_json_type"] = true
+	// `toString(JSON)` quotes 64-bit integers by default on ClickHouse < 25.4
+	// and emits them unquoted on newer servers. Pin the setting so the
+	// assertion on {"b":1} doesn't depend on the server version.
+	settings["output_format_json_quote_64bit_integers"] = false
 	clickhouse_tests.TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		conn, err := clickhouse_tests.GetConnection("issues", t, protocol, settings, nil, nil)
 		require.NoError(t, err)
