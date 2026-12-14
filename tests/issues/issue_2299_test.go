@@ -22,7 +22,7 @@ func Test2299(t *testing.T) {
 		conn, err := clickhouse_tests.GetConnection("issues", t, protocol, settings, nil, nil)
 		require.NoError(t, err)
 		t.Cleanup(func() { conn.Close() })
-		require.NoError(t, conn.Exec(ctx, "CREATE OR REPLACE TABLE issue_2299 (k String, s String) ENGINE = Memory"))
+		require.NoError(t, conn.Exec(ctx, "CREATE OR REPLACE TABLE issue_2299 (k String, s String) ENGINE = MergeTree ORDER BY tuple()"))
 		t.Cleanup(func() { _ = conn.Exec(ctx, "DROP TABLE IF EXISTS issue_2299") })
 
 		const ins = "INSERT INTO issue_2299 SETTINGS insert_deduplication_token = "
