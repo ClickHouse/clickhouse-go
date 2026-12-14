@@ -291,8 +291,9 @@ func newTLSTestCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 
 // tlsHandshakes records the TLS connections of a test server: the key exchange
 // groups of the first ClientHello of each connection, and the group of each
-// connection whose handshake completed. A second ClientHello after a
-// HelloRetryRequest is part of the same connection, and is not recorded.
+// connection whose handshake completed (on the HTTPS server, a connection that
+// also sent a request). A second ClientHello after a HelloRetryRequest is part
+// of the same connection, and is not recorded.
 type tlsHandshakes struct {
 	mu         sync.Mutex
 	offered    [][]tls.CurveID
@@ -309,7 +310,7 @@ func (h *tlsHandshakes) get() (offered [][]tls.CurveID, negotiated []tls.CurveID
 }
 
 // complete records the group of the completed handshake of the connection from
-// clientAddr. It records each connection once.
+// clientAddr. It records each client address once.
 func (h *tlsHandshakes) complete(clientAddr string, group tls.CurveID) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
