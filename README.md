@@ -226,7 +226,7 @@ The following connection settings are available in both DSN strings and the `cli
 
 ### SSL/TLS Settings
 * **secure** - Establish secure connection (default: false). The default connection is plain text, with no encryption and no key exchange: set `secure=true` for a server that is not on your machine. See [TLS/SSL](#tlsssl).
-* **skip_verify** - Skip certificate verification (default: false). For local tests only.
+* **skip_verify** - Skip certificate verification (default: false). Needs `secure=true`. Without it, the client ignores `skip_verify` and connects in plain text. For local tests only.
 
 ### Client Information
 * **client_info_product** - Comma-separated list of product name and version pairs (e.g., `my_app/1.0,my_module/0.1`)
@@ -324,7 +324,7 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 	...
     })
 ```
-This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. Without `secure=true` or a `TLS` config, the connection is plain text: the data and the password are not encrypted. On the native protocol, a custom `DialContext` replaces the TLS dial of the client: the client does not apply `TLS` to the connection that `DialContext` returns, so the dialer must open the TLS connection (for example with `tls.Dialer`).
+This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. Without `secure=true` or a `TLS` config, the connection is plain text: the data and the password are not encrypted. On the native protocol, a custom `DialContext` replaces the TLS dial of the client: the client does not apply `TLS` to the connection that `DialContext` returns, so the dialer must open the TLS connection (for example with `tls.Dialer`). On HTTP, return a plain connection from `DialContext`: the client adds TLS.
 
 If the server certificate is signed by a private Certificate Authority (CA), add the CA certificate to `RootCAs`:
 
@@ -351,22 +351,32 @@ If additional TLS parameters are necessary the application code should set the d
 
 ### Post-quantum TLS
 
-With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer, and the Go `crypto/tls` package offers this key exchange by default from Go 1.24. ClickHouse supports it from version 25.11 (and 25.8.23 in the 25.8 LTS release). A proxy or load balancer that ends the TLS connection in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer. The Go `crypto/tls` package offers `X25519MLKEM768` by default from Go 1.24, and also `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` from Go 1.26. ClickHouse supports `X25519MLKEM768` from version 25.11 (and 25.8.23 in the 25.8 LTS release). A proxy or load balancer that ends the TLS connection in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
 
-These settings turn it off:
+The client also offers the classical groups, for example `X25519`. Thus it also connects to a server that does not support a hybrid group: the server then selects a classical group.
 
-* `tls.Config.CurvePreferences`: with a list that is not empty, the client offers only the groups in the list. Include `tls.X25519MLKEM768` in the list.
+These settings turn off the hybrid key exchange:
+
+* `tls.Config.CurvePreferences`: a list that is not empty. The client then offers only the groups in the list. To keep the post-quantum key exchange, add `tls.X25519MLKEM768`. To also connect to a server without it, add `tls.X25519`. The order of the list does not matter: Go uses its own order.
 * `tls.Config.MaxVersion` lower than `tls.VersionTLS13`: the hybrid key exchange is available only in TLS 1.3.
-* The `GODEBUG` setting `tlsmlkem=0`, also when `CurvePreferences` includes `tls.X25519MLKEM768`.
+* The `GODEBUG` setting `tlsmlkem=0`, when `CurvePreferences` is empty. It turns off all three hybrid groups. `tlssecpmlkem=0` turns off only `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`. On Go 1.26, these settings also remove the groups from a `CurvePreferences` list. From Go 1.27, a `CurvePreferences` list overrides them.
 
-To refuse a server that does not support the hybrid key exchange, set:
+For more information, see [`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config.CurvePreferences).
+
+To refuse a server that does not support a hybrid key exchange, set:
 
 ```go
 TLS: &tls.Config{
-	MinVersion:       tls.VersionTLS13,
-	CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
+	MinVersion: tls.VersionTLS13,
+	CurvePreferences: []tls.CurveID{
+		tls.X25519MLKEM768,
+		tls.SecP256r1MLKEM768,
+		tls.SecP384r1MLKEM1024,
+	},
 },
 ```
+
+With this config, the connection to a server without a hybrid group fails with the error `tls: handshake failure`. `Open` does not connect: the error comes from the first `Ping` or query.
 
 A plain text connection (the default, ports 9000 and 8123) has no key exchange and no encryption.
 
