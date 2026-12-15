@@ -38,10 +38,29 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 )
 
-// startGODEBUG is the GODEBUG variable of the process when the variables of
-// this test file are initialized, before a test of the package runs. The
-// variables of the other files of the package can be initialized before.
-var startGODEBUG, startGODEBUGSet = os.LookupEnv("GODEBUG")
+// startGODEBUG is the GODEBUG variable that the process got at its exec, from
+// execGODEBUG.
+var startGODEBUG, startGODEBUGSet = execGODEBUG()
+
+// execGODEBUG returns the GODEBUG variable that the process got at its exec.
+// On Linux, it reads /proc/self/environ, which a change of the variable does
+// not change: so a change that the client makes before the tests start (in an
+// init function of one of its packages, or in a variable of the package that is
+// initialized before this file) is a change too. Where /proc/self/environ
+// cannot be read, it returns the variable as it is now.
+func execGODEBUG() (string, bool) {
+	environ, err := os.ReadFile("/proc/self/environ")
+	if err != nil {
+		return os.LookupEnv("GODEBUG")
+	}
+	// The first entry counts, as for os.LookupEnv.
+	for _, entry := range strings.Split(string(environ), "\x00") {
+		if value, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
+			return value, true
+		}
+	}
+	return "", false
+}
 
 // TestTLSKeyExchangeGroup checks the key exchange of the TLS handshake. The
 // client must offer the same groups, cipher suites and TLS versions, and send
@@ -58,7 +77,9 @@ var startGODEBUG, startGODEBUGSet = os.LookupEnv("GODEBUG")
 // with other groups when the server refuses its first ClientHello (with an
 // alert, by closing the connection, with a TCP reset, or with no answer). After a first
 // address that refuses each ClientHello, the client sends the second address
-// the same ClientHello as the first. Each client connects two times, also
+// the same ClientHello as the first. A refused connect ends with an error
+// before the timeout of the client, except with a server that does not answer.
+// Each client connects two times, also
 // after a failed handshake, and the test checks the connections after each
 // connect. Each ClientHello must be the same as the reference: when a case
 // changes the crypto/tls defaults after the client was created, and again
@@ -348,6 +369,17 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			want:         tls.X25519,
 		},
 		{
+			// A group list of the user, not in the order of the defaults, when
+			// GODEBUG turns the hybrid group off after the client is created.
+			// Go 1.27 keeps the list of the user, Go 1.26 removes the group
+			// from it too: the reference shows the change.
+			name:         "user X25519 and hybrid with a changed default/server classical X25519 only",
+			serverGroups: []tls.CurveID{tls.X25519},
+			clientGroups: []tls.CurveID{tls.X25519, tls.X25519MLKEM768},
+			godebug:      []string{"tlsmlkem=0"},
+			want:         tls.X25519,
+		},
+		{
 			name:         "user hybrid only/server classical X25519 only",
 			serverGroups: []tls.CurveID{tls.X25519},
 			clientGroups: []tls.CurveID{tls.X25519MLKEM768},
@@ -439,10 +471,11 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 						userConfig   *tls.Config
 					)
 					user := func(cfg *tls.Config) *tls.Config {
-						cfg.RootCAs = roots
+						// The client gets its own copy of the pool and of the
+						// groups, so that it cannot change the pool of the other
+						// subtests or the groups of the cases.
+						cfg.RootCAs = roots.Clone()
 						if c.clientGroups != nil {
-							// The client gets its own copy of the groups, so
-							// that it cannot change the groups of the cases.
 							cfg.CurvePreferences = slices.Clone(c.clientGroups)
 						}
 						if minVersion != 0 {
@@ -490,9 +523,19 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 							want = reference(t, userTLS(c.clientGroups, minVersion))
 						}
 						wantOffered = append(wantOffered, want)
+						start := time.Now()
 						err := connect()
+						elapsed := time.Since(start)
 						if c.want == 0 {
 							require.Error(t, err, "connect %d", i+1)
+							// A refused connect ends with the error of the
+							// refusal. A connect that waits for the timeout
+							// could hide a retry that the timeout cuts off
+							// before its TCP connection. Only a silent server
+							// makes the client wait for its timeout.
+							if c.refuse != refuseSilent {
+								require.Less(t, elapsed, timeout, "connect %d: a refused connect must end before the timeout of the client", i+1)
+							}
 						} else {
 							require.NoError(t, err, "connect %d", i+1)
 							wantNegotiated = append(wantNegotiated, c.want)
@@ -502,9 +545,13 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 						// before it answers it, refuses it or closes the
 						// connection, and connect waits for one of these. A
 						// silent server answers nothing, so the test waits for
-						// its record.
+						// the record of each silent server: the first address
+						// can record its ClientHello after the last address.
 						if c.refuse == refuseSilent {
 							handshakes.wait(t, len(wantOffered), dialTimeout)
+							if firstHandshakes != nil {
+								firstHandshakes.wait(t, len(wantOffered), dialTimeout)
+							}
 						}
 						offered, negotiated := handshakes.get(t)
 						require.Equal(t, wantOffered, offered,
@@ -581,9 +628,12 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 				var wantOffered []clientHello
 				for i := range 2 {
 					wantOffered = append(wantOffered, want)
+					start := time.Now()
 					err := connect()
+					elapsed := time.Since(start)
 					var unknownAuthority x509.UnknownAuthorityError
 					require.ErrorAs(t, err, &unknownAuthority, "connect %d: the error must be about the certificate", i+1)
+					require.Less(t, elapsed, dialTimeout, "connect %d: a refused connect must end before the timeout of the client", i+1)
 					offered, negotiated := handshakes.get(t)
 					require.Equal(t, wantOffered, offered,
 						"after connect %d, first ClientHello of each TLS connection: got %v, want %v", i+1, offered, wantOffered)
@@ -602,6 +652,26 @@ func requireStartGODEBUG(t *testing.T) {
 	t.Helper()
 	value, set := os.LookupEnv("GODEBUG")
 	require.Equal(t, [2]any{startGODEBUG, startGODEBUGSet}, [2]any{value, set}, "the GODEBUG variable (value, set) changed after the start of the process")
+}
+
+// TestTLSExecGODEBUG checks execGODEBUG, the reference of the GODEBUG checks of
+// TestTLSKeyExchangeGroup.
+func TestTLSExecGODEBUG(t *testing.T) {
+	// No code of the client or of the tests changes GODEBUG before the tests
+	// start. The test does not log the value.
+	value, set := execGODEBUG()
+	now, nowSet := os.LookupEnv("GODEBUG")
+	require.True(t, value == now && set == nowSet, "the GODEBUG variable of the process is not the one that the process got at its exec")
+	if _, err := os.ReadFile("/proc/self/environ"); err != nil {
+		t.Log("/proc/self/environ cannot be read: execGODEBUG gives the variable as it is now")
+		return
+	}
+	// A change of the variable does not change what execGODEBUG returns. The
+	// change adds a key that Go does not know, so it changes no setting.
+	changedValue := strings.TrimPrefix(now+",polyglotunknownsetting=1", ",")
+	t.Setenv("GODEBUG", changedValue)
+	changed, changedSet := execGODEBUG()
+	require.True(t, changed == value && changedSet == set, "execGODEBUG returns the GODEBUG variable as it is now, not as the process got it at its exec")
 }
 
 // referenceClientHello starts a TLS server, and returns a function that gives
@@ -986,43 +1056,136 @@ func connectProxy(t *testing.T, target string, timeout time.Duration) (*url.URL,
 	return proxy, tunnels
 }
 
-// tlsSettings returns the exported fields of c. A function, a pointer, a map
-// and a channel are given by their address, so a field that is set, cleared,
-// or that gets another pointer, map or function, is a change. A change inside
-// a certificate pool is not, and neither is another closure of the same
-// function literal. An interface is given by its dynamic value. A list is a
-// copy, so a change of a list in place is a change. Other values are given as
-// they are.
+// tlsSettings returns each exported field of a TLS configuration, by name, also
+// the fields of a later Go release. A list, a map, an array and a struct are
+// copies, element by element and also the lists and maps in them, so a change
+// in place, such as a new order of a list or a new entry of a map, is a change.
+// A certificate pool is a copy made with CertPool.Clone, so a certificate that
+// is added to the pool is a change. Another pointer field, also of a struct
+// that a pointer field points to, is given by its address and by the value that
+// it points to (for a struct, its exported fields, in the same way), so a
+// change in place through the pointer is a change too. A pointer in an element
+// of a list, of a map or of a struct value is compared with reflect.DeepEqual:
+// the same pointer is always the same there, but the TLS configurations of
+// TestTLSKeyExchangeGroup have no such pointer. A function is given by the
+// address of its code: a field that is set or cleared, or that gets another
+// pointer or function, is a change. Another closure of the same function
+// literal is not. An interface is given by its dynamic value: a value that
+// holds a function, such as a struct with a function field, always counts as
+// changed, and so does a function in an element of a list or a map, but the TLS
+// configurations of TestTLSKeyExchangeGroup set no interface field and no such
+// list or map. Other values are given as they are.
 func tlsSettings(c *tls.Config) map[string]any {
+	return exportedSettings(reflect.ValueOf(c).Elem(), map[uintptr]bool{})
+}
+
+// exportedSettings returns each exported field of a struct, by name, with
+// settingValue. seen holds the pointers that the fields of v are behind, so
+// that a pointer back to one of them ends the copy.
+func exportedSettings(v reflect.Value, seen map[uintptr]bool) map[string]any {
 	settings := map[string]any{}
-	config := reflect.ValueOf(c).Elem()
-	for i := 0; i < config.NumField(); i++ {
-		if field := config.Type().Field(i); field.IsExported() {
-			settings[field.Name] = tlsSettingValue(config.Field(i))
+	for i := 0; i < v.NumField(); i++ {
+		if field := v.Type().Field(i); field.IsExported() {
+			settings[field.Name] = settingValue(v.Field(i), seen)
 		}
 	}
 	return settings
 }
 
-// tlsSettingValue returns the value of a field for tlsSettings.
-func tlsSettingValue(v reflect.Value) any {
+// certPoolSetting is the copy of a certificate pool in tlsSettings. A nil pool
+// is the system pool of the client.
+type certPoolSetting struct {
+	pool *x509.CertPool
+}
+
+// certPoolType is the type of a certificate pool field.
+var certPoolType = reflect.TypeFor[*x509.CertPool]()
+
+// pointerSetting is the value of a pointer in tlsSettings: its address, and
+// the value that it points to.
+type pointerSetting struct {
+	address uintptr
+	value   any
+}
+
+// settingValue returns the value of a field for tlsSettings.
+func settingValue(v reflect.Value, seen map[uintptr]bool) any {
 	switch v.Kind() {
-	case reflect.Func, reflect.Pointer, reflect.Map, reflect.Chan, reflect.UnsafePointer:
+	case reflect.Pointer:
+		if v.Type() == certPoolType {
+			if v.IsNil() {
+				return certPoolSetting{}
+			}
+			return certPoolSetting{pool: v.Interface().(*x509.CertPool).Clone()}
+		}
+		if v.IsNil() {
+			return pointerSetting{}
+		}
+		address := v.Pointer()
+		if seen[address] {
+			return pointerSetting{address: address}
+		}
+		seen[address] = true
+		defer delete(seen, address)
+		if v.Elem().Kind() == reflect.Struct {
+			return pointerSetting{address: address, value: exportedSettings(v.Elem(), seen)}
+		}
+		return pointerSetting{address: address, value: settingValue(v.Elem(), seen)}
+	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
 		return v.Pointer()
 	case reflect.Interface:
 		if v.IsNil() {
 			return nil
 		}
-		return tlsSettingValue(v.Elem())
-	case reflect.Slice:
-		if v.IsNil() {
-			return nil
-		}
-		list := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		reflect.Copy(list, v)
-		return list.Interface()
+		return settingValue(v.Elem(), seen)
+	case reflect.Slice, reflect.Map, reflect.Array, reflect.Struct:
+		return copySetting(v).Interface()
 	default:
 		return v.Interface()
+	}
+}
+
+// copySetting returns a copy of a list, a map, an array or a struct, with a
+// copy of each element and of each exported field of a struct. An unexported
+// field of a struct and the value of a pointer, a function or an interface are
+// not copied.
+func copySetting(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			c.Index(i).Set(copySetting(v.Index(i)))
+		}
+		return c
+	case reflect.Array:
+		c := reflect.New(v.Type()).Elem()
+		for i := 0; i < v.Len(); i++ {
+			c.Index(i).Set(copySetting(v.Index(i)))
+		}
+		return c
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for entry := v.MapRange(); entry.Next(); {
+			c.SetMapIndex(copySetting(entry.Key()), copySetting(entry.Value()))
+		}
+		return c
+	case reflect.Struct:
+		c := reflect.New(v.Type()).Elem()
+		c.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				c.Field(i).Set(copySetting(v.Field(i)))
+			}
+		}
+		return c
+	default:
+		return v
 	}
 }
 
@@ -1032,7 +1195,7 @@ func tlsSettingValue(v reflect.Value) any {
 func changedTLSSettings(before, after map[string]any) []string {
 	var changed []string
 	for name, value := range before {
-		if !reflect.DeepEqual(value, after[name]) {
+		if !equalSetting(value, after[name]) {
 			changed = append(changed, name)
 		}
 	}
@@ -1040,14 +1203,78 @@ func changedTLSSettings(before, after map[string]any) []string {
 	return changed
 }
 
+// equalSetting reports whether two values of settingValue are the same. Two
+// certificate pools are the same when they have the same certificates.
+func equalSetting(a, b any) bool {
+	switch a := a.(type) {
+	case certPoolSetting:
+		b, ok := b.(certPoolSetting)
+		return ok && a.pool.Equal(b.pool)
+	case pointerSetting:
+		b, ok := b.(pointerSetting)
+		return ok && a.address == b.address && equalSetting(a.value, b.value)
+	case map[string]any:
+		b, ok := b.(map[string]any)
+		if !ok || len(a) != len(b) {
+			return false
+		}
+		for name, value := range a {
+			other, ok := b[name]
+			if !ok || !equalSetting(value, other) {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(a, b)
+	}
+}
+
+// holdsFunc reports whether a value of a type is a function, or has one in its
+// elements or its fields, other than behind a pointer or an interface.
+func holdsFunc(typ reflect.Type) bool {
+	return holdsFuncVisited(typ, map[reflect.Type]bool{})
+}
+
+// holdsFuncVisited is holdsFunc for a type that is not in visited yet. A type
+// can contain itself through a list or a map.
+func holdsFuncVisited(typ reflect.Type, visited map[reflect.Type]bool) bool {
+	if visited[typ] {
+		return false
+	}
+	visited[typ] = true
+	switch typ.Kind() {
+	case reflect.Func:
+		return true
+	case reflect.Array, reflect.Slice, reflect.Map:
+		return holdsFuncVisited(typ.Elem(), visited)
+	case reflect.Struct:
+		for i := 0; i < typ.NumField(); i++ {
+			if holdsFuncVisited(typ.Field(i).Type, visited) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // TestTLSChangedSettings checks the comparison of the TLS configuration of the
 // user in TestTLSKeyExchangeGroup.
 func TestTLSChangedSettings(t *testing.T) {
 	cert, _ := newTLSTestCertificate(t)
-	// Clone shares the lists, so each case gets a new configuration.
+	otherCert, _ := newTLSTestCertificate(t)
+	// Clone shares the lists and the pools, so each case gets a new
+	// configuration, with its own copy of the certificate.
 	newConfig := func() *tls.Config {
+		own := cert
+		own.Certificate = [][]byte{slices.Clone(cert.Certificate[0])}
+		roots, clients := x509.NewCertPool(), x509.NewCertPool()
+		roots.AddCert(cert.Leaf)
+		clients.AddCert(cert.Leaf)
 		return &tls.Config{
-			Certificates:     []tls.Certificate{cert},
+			Certificates:     []tls.Certificate{own},
+			RootCAs:          roots,
+			ClientCAs:        clients,
 			CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
 			CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 			NextProtos:       []string{"http/1.1"},
@@ -1067,8 +1294,8 @@ func TestTLSChangedSettings(t *testing.T) {
 		change(c)
 		return changedTLSSettings(before, tlsSettings(c))
 	}
-	// Changes of lists in place, a function that is cleared or replaced, and
-	// the interface fields.
+	// Changes of lists and pools in place, a function that is cleared or
+	// replaced, and the interface fields.
 	interfaceFields := map[string]func(*tls.Config){
 		"ClientSessionCache": func(c *tls.Config) { c.ClientSessionCache = tls.NewLRUClientSessionCache(1) },
 		"KeyLogWriter":       func(c *tls.Config) { c.KeyLogWriter = os.Stderr },
@@ -1080,9 +1307,13 @@ func TestTLSChangedSettings(t *testing.T) {
 		"CurvePreferences": func(c *tls.Config) { c.CurvePreferences[0] = tls.X25519 },
 		"NextProtos":       func(c *tls.Config) { c.NextProtos[0] = "h2" },
 		"VerifyConnection": func(c *tls.Config) { c.VerifyConnection = nil },
+		"RootCAs":          func(c *tls.Config) { c.RootCAs.AddCert(otherCert.Leaf) },
+		"ClientCAs":        func(c *tls.Config) { c.ClientCAs.AddCert(otherCert.Leaf) },
 	} {
 		require.Equal(t, []string{name}, changed(change), name)
 	}
+	// A change in place of a list in an element of a list.
+	require.Equal(t, []string{"Certificates"}, changed(func(c *tls.Config) { c.Certificates[0].Certificate[0][0] ^= 0xff }))
 	require.Equal(t, []string{"VerifyConnection"}, changed(func(c *tls.Config) {
 		c.VerifyConnection = func(tls.ConnectionState) error { return errors.New("another check") }
 	}))
@@ -1109,7 +1340,8 @@ func TestTLSChangedSettings(t *testing.T) {
 		case reflect.String:
 			v.SetString("x")
 		case reflect.Chan:
-			v.Set(reflect.MakeChan(typ, 0))
+			// MakeChan makes only a channel in both directions.
+			v.Set(reflect.MakeChan(reflect.ChanOf(reflect.BothDir, typ.Elem()), 0).Convert(typ))
 		case reflect.Slice:
 			v.Set(reflect.MakeSlice(typ, 1, 1))
 		case reflect.Map:
@@ -1155,8 +1387,42 @@ func TestTLSChangedSettings(t *testing.T) {
 		require.Equal(t, []string{field.Name}, changed(func(c *tls.Config) {
 			reflect.ValueOf(c).Elem().Field(i).Set(value)
 		}), field.Name)
+		if field.Type.Kind() != reflect.Map {
+			continue
+		}
+		// A map with an entry: the same map is no change, an entry that is
+		// removed in place is.
+		key, keyOK := nonZero(field.Type.Key())
+		element, elementOK := nonZero(field.Type.Elem())
+		if !keyOK || !elementOK || holdsFunc(field.Type.Elem()) {
+			// tlsSettings always gives a map with a function in it as changed.
+			t.Logf("tls.Config.%s has no case for a change in place", field.Name)
+			continue
+		}
+		c := newConfig()
+		entries := reflect.MakeMap(field.Type)
+		entries.SetMapIndex(key, element)
+		reflect.ValueOf(c).Elem().Field(i).Set(entries)
+		before := tlsSettings(c)
+		require.Empty(t, changedTLSSettings(before, tlsSettings(c)), field.Name)
+		entries.SetMapIndex(key, reflect.Value{})
+		require.Equal(t, []string{field.Name}, changedTLSSettings(before, tlsSettings(c)), field.Name)
 	}
 	require.Len(t, tlsSettings(newConfig()), compared)
+	// holdsFunc finds a function in a list, a map and a struct, also in a type
+	// that contains itself, but not behind a pointer or an interface.
+	require.True(t, holdsFunc(reflect.TypeFor[map[string]func()]()))
+	require.True(t, holdsFunc(reflect.TypeFor[[]struct{ check func() error }]()))
+	require.False(t, holdsFunc(reflect.TypeFor[map[string]*tls.Certificate]()))
+	require.False(t, holdsFunc(reflect.TypeFor[[]any]()))
+	require.False(t, holdsFunc(reflect.TypeFor[tls.Certificate]()))
+	type selfTree struct{ Children []selfTree }
+	type selfCheck struct {
+		Children []selfCheck
+		Check    func() error
+	}
+	require.False(t, holdsFunc(reflect.TypeFor[map[string][]selfTree]()))
+	require.True(t, holdsFunc(reflect.TypeFor[map[string][]selfCheck]()))
 }
 
 // refusedAddr returns the address of a TCP port that refuses connections. No
