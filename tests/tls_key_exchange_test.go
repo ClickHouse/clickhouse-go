@@ -170,11 +170,11 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // the TLS configuration and of the client options of the test (also their
 // connection factory, such as DialContext and TransportFunc) must be the same
 // as before the connect, because a pool of the client gives them to each later
-// connection, the GODEBUG variable the same as at the process start, and the
-// result of the hybrid probe the same as at the test start. After Close of
-// each client of the test, the TLS configuration and the options must still be
-// the same as before its connect, because the caller can use them again, and
-// the Close must not change the GODEBUG variable.
+// connection. The GODEBUG variable must be the same as at the process start,
+// and the result of the hybrid probe the same as at the test start. After
+// Close of each client of the test, the TLS configuration and the options must
+// still be the same as before its connect, because the caller can use them
+// again. The Close must not change the GODEBUG variable.
 //
 // Before that connect and ping, each entry point connects with a TLS
 // configuration whose VerifyPeerCertificate returns an error, then with one
@@ -287,8 +287,9 @@ func TestTLSKeyExchange(t *testing.T) {
 				var rejected []*rejectedConnect
 				// checkAfterClose registers a check that runs after the Cleanup
 				// of ping has closed the client of a connect: that Cleanup is
-				// registered later, so it runs first. Close must not change the
-				// TLS configuration, the options or the GODEBUG variable either.
+				// registered later, so it runs first. The TLS configuration and
+				// the options must still be the same as before the connect, and
+				// the Close must not change the GODEBUG variable.
 				// The caller registers the returned function as a Cleanup after
 				// ping, so that it reads GODEBUG just before that Close: the
 				// Cleanups of the three connects of a subtest run in the reverse
@@ -304,11 +305,11 @@ func TestTLSKeyExchange(t *testing.T) {
 						}
 						if value, set := os.LookupEnv("GODEBUG"); value != godebug || set != godebugSet {
 							t.Errorf("Close of the client of the %s changed the GODEBUG variable of the process", connect)
-							// Set it back, so that the next subtests do not fail
-							// for this change.
+							// Set it back to the value of the process start, so
+							// that the next subtests do not fail for this change.
 							var err error
-							if godebugSet {
-								err = os.Setenv("GODEBUG", godebug)
+							if startGODEBUGSet {
+								err = os.Setenv("GODEBUG", startGODEBUG)
 							} else {
 								err = os.Unsetenv("GODEBUG")
 							}
