@@ -61,6 +61,11 @@ var goHybridSupport = []struct {
 	{"go1.24", "yes"},
 }
 
+// startGODEBUG is the GODEBUG variable of the process at its start. It is read
+// when the package starts, before TestMain makes the setup connections of
+// Runtime through the client.
+var startGODEBUG, startGODEBUGSet = os.LookupEnv("GODEBUG")
+
 // lateConnectionWindow is the time that the test waits after the ping before
 // it counts the connections, so that it also sees a connection that the client
 // starts in the first 500 ms after the ping.
@@ -132,9 +137,10 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // goHybridSupport, the key exchange must be classical.
 //
 // The client must also verify the certificate of the server. After the
-// handshake, the TLS configuration of the test, the GODEBUG variable and the
-// key exchange of the runtime must be the same as before, because a pool of
-// the client gives them to each later connection.
+// handshake, each exported field of the TLS configuration of the test must be
+// the same as before the connect, the GODEBUG variable the same as at the
+// process start, and the result of the hybrid probe the same as at the test
+// start, because a pool of the client gives them to each later connection.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients, and the key client for the
@@ -156,7 +162,6 @@ func TestTLSKeyExchange(t *testing.T) {
 	}
 	goVersion := runtime.Version()
 	hybridSupport := expectedHybridSupport(goVersion)
-	godebug, godebugSet := os.LookupEnv("GODEBUG")
 	// A runtime that does not do what the table says fails the test, but the
 	// connections below still run, so that their PQ-TLS lines show what they
 	// negotiate.
@@ -218,19 +223,24 @@ func TestTLSKeyExchange(t *testing.T) {
 			t.Run(entryPoint.name, func(t *testing.T) {
 				opts := entryPoint.options(t, useHTTP)
 				require.NotNil(t, opts.TLS)
-				// VerifyConnection only records the state of each handshake. It
-				// does not change the key exchange settings of the connection.
-				// In TLS 1.3, the key exchange comes before the certificate, so
-				// the state has the group. In TLS 1.2, it comes after, so the
-				// group is logged as unknown.
+				// VerifyConnection records the state of each handshake, then
+				// returns the result of the VerifyConnection that the
+				// configuration had, if any. It does not change the key exchange
+				// settings of the connection. In TLS 1.3, the key exchange comes
+				// before the certificate, so the state has the group. In TLS 1.2,
+				// it comes after, so the group is logged as unknown.
 				var (
 					mu     sync.Mutex
 					states []tls.ConnectionState
 				)
+				verify := opts.TLS.VerifyConnection
 				opts.TLS.VerifyConnection = func(state tls.ConnectionState) error {
 					mu.Lock()
-					defer mu.Unlock()
 					states = append(states, state)
+					mu.Unlock()
+					if verify != nil {
+						return verify(state)
+					}
 					return nil
 				}
 				settings := tlsSettings(opts.TLS)
@@ -290,12 +300,12 @@ func TestTLSKeyExchange(t *testing.T) {
 				if changed := changedTLSSettings(settings, tlsSettings(opts.TLS)); len(changed) > 0 {
 					t.Errorf("the client changed the TLS configuration of the test: %s", strings.Join(changed, ", "))
 				}
-				if value, set := os.LookupEnv("GODEBUG"); value != godebug || set != godebugSet {
+				if value, set := os.LookupEnv("GODEBUG"); value != startGODEBUG || set != startGODEBUGSet {
 					t.Error("the client changed the GODEBUG variable of the process")
 				}
-				group, err := hybridHandshakeProbe(t)
-				if err := checkHybridSupport(goVersion, hybridSupport, group, err); err != nil {
-					t.Errorf("after the handshake: %v", err)
+				if group, err := hybridHandshakeProbe(t); group != probeGroup || (err == nil) != (probeErr == nil) {
+					t.Errorf("after the handshake, the hybrid probe negotiates %s (error: %t), at the test start %s (error: %t)",
+						keyExchangeGroupName(group), err != nil, keyExchangeGroupName(probeGroup), probeErr != nil)
 				}
 				if err := checkKeyExchange(handshakes[0], hybridSupport); err != nil {
 					t.Fatal(err)
@@ -329,22 +339,44 @@ func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
 	}
 }
 
-// tlsSettings returns the settings of a TLS configuration that decide what a
-// client offers and how it checks the server, by name. Lists are copies, so a
-// change of a list in place is a change.
+// tlsSettings returns each exported field of a TLS configuration, by name, also
+// the fields of a later Go release. A pointer and a map are given by their
+// address, and a function by the address of its code: a field that is set or
+// cleared, or that gets another pointer, map or function, is a change. A change
+// inside a certificate pool is not, and neither is another closure of the same
+// function literal. An interface is given by its dynamic value. A list is a
+// copy, so a change of a list in place is a change. Other values are given as
+// they are.
 func tlsSettings(c *tls.Config) map[string]any {
-	return map[string]any{
-		"Certificates":                   len(c.Certificates),
-		"CipherSuites":                   slices.Clone(c.CipherSuites),
-		"CurvePreferences":               slices.Clone(c.CurvePreferences),
-		"EncryptedClientHelloConfigList": slices.Clone(c.EncryptedClientHelloConfigList),
-		"InsecureSkipVerify":             c.InsecureSkipVerify,
-		"MaxVersion":                     c.MaxVersion,
-		"MinVersion":                     c.MinVersion,
-		"NextProtos":                     slices.Clone(c.NextProtos),
-		"RootCAs":                        c.RootCAs,
-		"ServerName":                     c.ServerName,
-		"SessionTicketsDisabled":         c.SessionTicketsDisabled,
+	settings := map[string]any{}
+	config := reflect.ValueOf(c).Elem()
+	for i := 0; i < config.NumField(); i++ {
+		if field := config.Type().Field(i); field.IsExported() {
+			settings[field.Name] = tlsSettingValue(config.Field(i))
+		}
+	}
+	return settings
+}
+
+// tlsSettingValue returns the value of a field for tlsSettings.
+func tlsSettingValue(v reflect.Value) any {
+	switch v.Kind() {
+	case reflect.Func, reflect.Pointer, reflect.Map, reflect.Chan, reflect.UnsafePointer:
+		return v.Pointer()
+	case reflect.Interface:
+		if v.IsNil() {
+			return nil
+		}
+		return tlsSettingValue(v.Elem())
+	case reflect.Slice:
+		if v.IsNil() {
+			return nil
+		}
+		list := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		reflect.Copy(list, v)
+		return list.Interface()
+	default:
+		return v.Interface()
 	}
 }
 
@@ -894,11 +926,13 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			steps            []step
 			wantTCP, wantTLS int64
 		}{
+			// The refused case is first, so that the closed port is free for the
+			// shortest time before its dial.
+			{"refused", []step{{"https://" + closedAddr, true}}, 0, 0},
 			{"two requests on one connection", []step{ok, ok}, 1, 1},
 			{"two connections", []step{ok, closeIdle, ok}, 2, 2},
 			{"a TLS handshake that the server stops, then a request", []step{{"https://" + stopper.Addr().String(), true}, ok}, 2, 2},
 			{"plain HTTP to the TLS port, then a request", []step{{"http://" + server.Listener.Addr().String(), false}, ok}, 2, 1},
-			{"refused", []step{{"https://" + closedAddr, true}}, 0, 0},
 		} {
 			transport.CloseIdleConnections()
 			var c connectionTrace
@@ -920,39 +954,110 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		}
 	})
 	t.Run("changedTLSSettings", func(t *testing.T) {
-		_, roots := localCertificate(t)
 		cert, _ := localCertificate(t)
-		// Clone shares the lists, so each case gets new ones.
+		// Clone shares the lists, so each case gets a new configuration.
 		newConfig := func() *tls.Config {
 			return &tls.Config{
+				Certificates:     []tls.Certificate{cert},
 				CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
 				CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 				NextProtos:       []string{"http/1.1"},
+				VerifyConnection: func(tls.ConnectionState) error { return nil },
+				KeyLogWriter:     io.Discard,
 			}
 		}
-		require.Empty(t, changedTLSSettings(tlsSettings(newConfig()), tlsSettings(newConfig())))
-		changes := map[string]func(*tls.Config){
-			"Certificates":                   func(c *tls.Config) { c.Certificates = []tls.Certificate{cert} },
-			"CipherSuites":                   func(c *tls.Config) { c.CipherSuites[0], c.CipherSuites[1] = c.CipherSuites[1], c.CipherSuites[0] },
-			"CurvePreferences":               func(c *tls.Config) { c.CurvePreferences[0] = tls.X25519 },
-			"EncryptedClientHelloConfigList": func(c *tls.Config) { c.EncryptedClientHelloConfigList = []byte{0} },
-			"InsecureSkipVerify":             func(c *tls.Config) { c.InsecureSkipVerify = true },
-			"MaxVersion":                     func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 },
-			"MinVersion":                     func(c *tls.Config) { c.MinVersion = tls.VersionTLS12 },
-			"NextProtos":                     func(c *tls.Config) { c.NextProtos = append(c.NextProtos, "h2") },
-			"RootCAs":                        func(c *tls.Config) { c.RootCAs = roots },
-			"ServerName":                     func(c *tls.Config) { c.ServerName = "localhost" },
-			"SessionTicketsDisabled":         func(c *tls.Config) { c.SessionTicketsDisabled = true },
-		}
-		require.Len(t, changes, len(tlsSettings(newConfig())), "one change for each setting")
-		for name, change := range changes {
-			// The change is made on the configuration itself, after the
-			// settings are read, as a client would make it after a handshake.
+		unchanged := newConfig()
+		require.Empty(t, changedTLSSettings(tlsSettings(unchanged), tlsSettings(unchanged)))
+		require.Empty(t, changedTLSSettings(tlsSettings(unchanged), tlsSettings(unchanged.Clone())))
+		// changed makes a change on the configuration itself, after its
+		// settings are read, as a client would make it after a handshake, and
+		// returns the names of the changed settings.
+		changed := func(change func(*tls.Config)) []string {
 			c := newConfig()
 			before := tlsSettings(c)
 			change(c)
-			require.Equal(t, []string{name}, changedTLSSettings(before, tlsSettings(c)), name)
+			return changedTLSSettings(before, tlsSettings(c))
 		}
+		// Changes of lists in place, a function that is cleared or replaced,
+		// and the interface fields.
+		interfaceFields := map[string]func(*tls.Config){
+			"ClientSessionCache": func(c *tls.Config) { c.ClientSessionCache = tls.NewLRUClientSessionCache(1) },
+			"KeyLogWriter":       func(c *tls.Config) { c.KeyLogWriter = os.Stderr },
+			"Rand":               func(c *tls.Config) { c.Rand = rand.Reader },
+		}
+		for name, change := range map[string]func(*tls.Config){
+			"Certificates":     func(c *tls.Config) { c.Certificates[0].OCSPStaple = []byte{1} },
+			"CipherSuites":     func(c *tls.Config) { c.CipherSuites[0], c.CipherSuites[1] = c.CipherSuites[1], c.CipherSuites[0] },
+			"CurvePreferences": func(c *tls.Config) { c.CurvePreferences[0] = tls.X25519 },
+			"NextProtos":       func(c *tls.Config) { c.NextProtos[0] = "h2" },
+			"VerifyConnection": func(c *tls.Config) { c.VerifyConnection = nil },
+		} {
+			require.Equal(t, []string{name}, changed(change), name)
+		}
+		require.Equal(t, []string{"VerifyConnection"}, changed(func(c *tls.Config) {
+			c.VerifyConnection = func(tls.ConnectionState) error { return errors.New("another check") }
+		}))
+		for name, change := range interfaceFields {
+			require.Equal(t, []string{name}, changed(change), name)
+		}
+		// Each exported field of tls.Config, also a field of a later Go
+		// release, is compared: a non-zero value of its type is a change. An
+		// interface field needs a case above.
+		var nonZero func(reflect.Type) (reflect.Value, bool)
+		nonZero = func(typ reflect.Type) (reflect.Value, bool) {
+			v := reflect.New(typ).Elem()
+			switch typ.Kind() {
+			case reflect.Bool:
+				v.SetBool(true)
+			case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+				v.SetInt(1)
+			case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+				v.SetUint(1)
+			case reflect.String:
+				v.SetString("x")
+			case reflect.Slice:
+				v.Set(reflect.MakeSlice(typ, 1, 1))
+			case reflect.Map:
+				v.Set(reflect.MakeMap(typ))
+			case reflect.Pointer:
+				v.Set(reflect.New(typ.Elem()))
+			case reflect.Func:
+				v.Set(reflect.MakeFunc(typ, func([]reflect.Value) []reflect.Value {
+					out := make([]reflect.Value, typ.NumOut())
+					for i := range out {
+						out[i] = reflect.Zero(typ.Out(i))
+					}
+					return out
+				}))
+			case reflect.Array:
+				element, ok := nonZero(typ.Elem())
+				if !ok || typ.Len() == 0 {
+					return v, false
+				}
+				v.Index(0).Set(element)
+			default:
+				return v, false
+			}
+			return v, true
+		}
+		config := reflect.TypeOf(tls.Config{})
+		compared := 0
+		for i := 0; i < config.NumField(); i++ {
+			field := config.Field(i)
+			if !field.IsExported() {
+				continue
+			}
+			compared++
+			value, ok := nonZero(field.Type)
+			if !ok {
+				require.Contains(t, interfaceFields, field.Name, "tls.Config.%s: add a case for this field", field.Name)
+				continue
+			}
+			require.Equal(t, []string{field.Name}, changed(func(c *tls.Config) {
+				reflect.ValueOf(c).Elem().Field(i).Set(value)
+			}), field.Name)
+		}
+		require.Len(t, tlsSettings(newConfig()), compared)
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
 		// The table must describe the runtime that runs the tests.
