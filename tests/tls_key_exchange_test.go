@@ -165,12 +165,14 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 //
 // The client must also verify the certificate of the server, and call the
 // VerifyPeerCertificate and the VerifyConnection of the TLS configuration once
-// for the connection. After the handshake, each exported field of the TLS
-// configuration and of the client options of the test (also their connection
-// factory, such as DialContext and TransportFunc) must be the same as before
-// the connect, the GODEBUG variable the same as at the process start, and the
-// result of the hybrid probe the same as at the test start, because a pool of
-// the client gives them to each later connection.
+// for the connection. The TLS configuration of each entry point must have the
+// settings of a new tls.Config. After the handshake, and again after Close,
+// each exported field of the TLS configuration and of the client options of
+// the test (also their connection factory, such as DialContext and
+// TransportFunc) must be the same as before the connect, because a pool of
+// the client gives them to each later connection, and the GODEBUG variable
+// must be the same as at the process start. After the handshake, the result
+// of the hybrid probe must also be the same as at the test start.
 //
 // Before that connect and ping, each entry point connects with a TLS
 // configuration whose VerifyPeerCertificate returns an error, then with one
@@ -281,6 +283,23 @@ func TestTLSKeyExchange(t *testing.T) {
 					connections connectionTrace
 				}
 				var rejected []*rejectedConnect
+				// checkAfterClose registers a check that runs after the Cleanup
+				// of ping has closed the client of a connect: that Cleanup is
+				// registered later, so it runs first. Close must not change the
+				// TLS configuration, the options or the GODEBUG variable either.
+				checkAfterClose := func(connect string, c *tls.Config, settings map[string]any, o *clickhouse.Options, options map[string]any) {
+					t.Cleanup(func() {
+						if changed := changedSettings(settings, tlsSettings(c)); len(changed) > 0 {
+							t.Errorf("after Close, the client of the %s changed the TLS configuration of the test: %s", connect, strings.Join(changed, ", "))
+						}
+						if changed := changedSettings(options, optionSettings(o)); len(changed) > 0 {
+							t.Errorf("after Close, the client of the %s changed the options of the test: %s", connect, strings.Join(changed, ", "))
+						}
+						if value, set := os.LookupEnv("GODEBUG"); value != startGODEBUG || set != startGODEBUGSet {
+							t.Errorf("after Close, the client of the %s changed the GODEBUG variable of the process", connect)
+						}
+					})
+				}
 				for _, callback := range []string{"VerifyPeerCertificate", "VerifyConnection"} {
 					opts := entryPoint.options(t, useHTTP)
 					require.NotNil(t, opts.TLS)
@@ -300,6 +319,7 @@ func TestTLSKeyExchange(t *testing.T) {
 					}
 					reject.settings = tlsSettings(opts.TLS)
 					reject.options = optionSettings(opts)
+					checkAfterClose("connect that the "+callback+" rejects", opts.TLS, reject.settings, opts, reject.options)
 					ctx, cancel := context.WithTimeout(context.Background(), connectTimeLimit)
 					if useHTTP {
 						ctx = httptrace.WithClientTrace(ctx, reject.connections.clientTrace())
@@ -322,12 +342,21 @@ func TestTLSKeyExchange(t *testing.T) {
 				// change the key exchange settings of the connection.
 				var recorder handshakeRecorder
 				beforeRecorder := tlsSettings(opts.TLS)
+				// The subtests check the default TLS settings of the client, so
+				// the TLS configuration of the entry point must have no settings
+				// of its own, as a new tls.Config: a group list or a TLS version of
+				// the test harness, or of ParseDSN, that the service accepts would
+				// pass the subtests.
+				if changed := changedSettings(tlsSettings(&tls.Config{}), beforeRecorder); len(changed) > 0 {
+					t.Fatalf("the TLS configuration of the %s entry point has the settings %s, want those of a new tls.Config", entryPoint.name, strings.Join(changed, ", "))
+				}
 				recorder.install(opts.TLS)
 				if changed := changedSettings(beforeRecorder, tlsSettings(opts.TLS)); !slices.Equal(changed, []string{"VerifyConnection", "VerifyPeerCertificate"}) {
 					t.Fatalf("the recorder changed the TLS settings %s, want only VerifyConnection and VerifyPeerCertificate", strings.Join(changed, ", "))
 				}
 				settings := tlsSettings(opts.TLS)
 				options := optionSettings(opts)
+				checkAfterClose("connect and ping", opts.TLS, settings, opts, options)
 				// The ping has a deadline, because the transport of OpenDB over
 				// HTTPS has no timeout for the TLS handshake. Each try of the
 				// client to connect again over HTTPS, and each native ping, has the
@@ -1010,6 +1039,11 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			{"abc123.clickhouse.cloud", "unknown"},
 			{"abc123..aws.clickhouse.cloud", "unknown"},
 			{"abc123.us-east-2.aws.clickhouse.cloud.example.com", "unknown"},
+			// Each label of the suffix, and each part before it, must match.
+			{"abc123.us-east-2.aws.clickhouse.com", "unknown"},
+			{"abc123.us-east-2.aws.example.cloud", "unknown"},
+			{".us-east-2.aws.clickhouse.cloud", "unknown"},
+			{"abc123.us-east-2..clickhouse.cloud", "unknown"},
 			{"abc123.us-east-2.aws.clickhouse-staging.com", "unknown"},
 			{"clickhouse.cloud", "unknown"},
 			{"localhost", "unknown"},
