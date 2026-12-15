@@ -55,13 +55,17 @@ var goHybridSupport = []struct {
 	{"go1.24", "yes"},
 }
 
+// unknownGoRelease is the support of a Go release that goHybridSupport does
+// not describe, for example a development build. The test fails with it.
+const unknownGoRelease = "no:unknown_go_release"
+
 // expectedHybridSupport returns the support of goHybridSupport for a Go
-// release such as go1.26.12: "yes", or "no:<reason>".
+// release such as go1.26.12: "yes", "no:<reason>", or unknownGoRelease.
 func expectedHybridSupport(goVersion string) string {
+	support := unknownGoRelease
 	if !version.IsValid(goVersion) {
-		return "no:unknown_go_release"
+		return support
 	}
-	support := "no:unknown_go_release"
 	for _, row := range goHybridSupport {
 		if version.Compare(goVersion, row.since) >= 0 {
 			support = row.support
@@ -80,8 +84,8 @@ var cloudHostName = regexp.MustCompile(`(?i)[a-z0-9*.-]+\.(clickhouse\.cloud|cli
 var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.]+(?:%[^\]\s]+)?\]:\d+`)
 
 // ipv6Text matches a word with two colons or more, which can be an IPv6
-// address with no port, with a zone or not. redactConnectionError removes a
-// match only when it is an IPv6 address, so a time such as 09:44:00 stays.
+// address with no port, with a zone or not. redactIPv6 removes only an IPv6
+// address, so a time such as 09:44:00 stays.
 var ipv6Text = regexp.MustCompile(`[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[0-9A-Za-z_.-]+)?`)
 
 // urlText matches a URL, as in the error of an HTTP request. The URL of a
@@ -260,6 +264,9 @@ func checkKeyExchange(state tls.ConnectionState, hybridSupport string) error {
 	}
 	hybrid := slices.Contains(hybridKeyExchanges, state.CurveID)
 	switch {
+	case hybridSupport == unknownGoRelease:
+		return fmt.Errorf("key exchange group is %s, but goHybridSupport does not describe the Go release: update the table",
+			keyExchangeGroupName(state.CurveID))
 	case hybridSupport == "yes" && !hybrid:
 		return fmt.Errorf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768: the server selected a classical group (the Cloud rollout of the hybrid group has not reached this service, or not this connection), or the client did not offer a hybrid group",
 			keyExchangeGroupName(state.CurveID))
@@ -274,6 +281,8 @@ func checkKeyExchange(state tls.ConnectionState, hybridSupport string) error {
 // release with the result of hybridHandshakeProbe.
 func checkHybridSupport(goVersion, hybridSupport string, probeGroup tls.CurveID, probeErr error) error {
 	switch {
+	case hybridSupport == unknownGoRelease:
+		return fmt.Errorf("goHybridSupport does not describe the Go release %q: update the table", goVersion)
 	case hybridSupport == "yes" && probeErr != nil:
 		return fmt.Errorf("by goHybridSupport, %s has hybrid support, but a plain crypto/tls client with the default settings fails a TLS 1.3 handshake with a local server that accepts only the hybrid groups (%s): a GODEBUG setting (%q) or FIPS 140-3 mode turns them off, or the table is wrong",
 			goVersion, redactConnectionError(probeErr.Error(), "", "", ""), godebugSettings())
@@ -433,14 +442,25 @@ func redactConnectionError(msg, host, user, password string) string {
 	msg = urlText.ReplaceAllString(msg, "<redacted>")
 	msg = cloudHostName.ReplaceAllString(msg, "<redacted>")
 	msg = ipAddress.ReplaceAllString(msg, "<redacted>")
-	msg = ipv6Text.ReplaceAllStringFunc(msg, func(s string) string {
-		address, _, _ := strings.Cut(s, "%")
-		if ip := net.ParseIP(address); ip != nil {
-			return "<redacted>"
-		}
-		return s
-	})
+	msg = ipv6Text.ReplaceAllStringFunc(msg, redactIPv6)
 	return dottedName.ReplaceAllString(msg, "<redacted>")
+}
+
+// redactIPv6 replaces the IPv6 address at the start of a match of ipv6Text.
+// The match can also take the colons and dots after the address, as in
+// "lookup 2001:db8::7: no such host", so it tries the match with fewer of
+// them, and keeps them after the replacement. A match with no address stays.
+func redactIPv6(s string) string {
+	for end := len(s); end > 0; end-- {
+		address, _, _ := strings.Cut(s[:end], "%")
+		if net.ParseIP(address) != nil {
+			return "<redacted>" + s[end:]
+		}
+		if c := s[end-1]; c != ':' && c != '.' {
+			break
+		}
+	}
+	return s
 }
 
 // godebugSettings returns the GODEBUG settings of the test binary: the
@@ -566,6 +586,13 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				want: "lookup: <redacted>, <redacted>, [<redacted>], <redacted>, <redacted> at 09:44:00, aa:bb:cc",
 			},
 			{
+				// IPv6 addresses before a colon or a dot, as in the errors of a
+				// lookup or a dial.
+				msg:  "lookup 2001:db8::7: no such host; connect ::1: refused; lookup 2001:db8::: no such host; lookup ::ffff:198.51.100.4: no such host; failed for 2001:db8::7. 12:34:56: ok",
+				user: "default",
+				want: "lookup <redacted>: no such host; connect <redacted>: refused; lookup <redacted>: no such host; lookup <redacted>: no such host; failed for <redacted>. 12:34:56: ok",
+			},
+			{
 				msg:  "code: 516, message: default: Authentication failed: password is incorrect, or there is no user with such name (pw-secret)",
 				user: "default",
 				want: "code: 516, message: <redacted>: Authentication failed: password is incorrect, or there is no user with such name (<redacted>)",
@@ -637,6 +664,11 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			return tls.ConnectionState{Version: tls.VersionTLS13, CurveID: id}
 		}
 		classical := []tls.CurveID{tls.X25519, tls.CurveP256, tls.CurveP384, tls.CurveP521}
+		// The support of a Go release that the table does not describe
+		// accepts no handshake.
+		for _, id := range append(slices.Clone(hybridKeyExchanges), classical...) {
+			require.ErrorContains(t, checkKeyExchange(tls13(id), expectedHybridSupport("devel go1.27-0123456789")), "does not describe", id)
+		}
 		for _, support := range []string{"yes", "no:go_before_1.24"} {
 			require.ErrorContains(t, checkKeyExchange(tls.ConnectionState{Version: tls.VersionTLS12, CurveID: tls.X25519}, support), "TLS version is TLSv1.2")
 			require.ErrorContains(t, checkKeyExchange(tls13(0), support), "no key exchange group")
@@ -665,6 +697,13 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		require.ErrorContains(t, checkHybridSupport("go1.26.12", "yes", tls.X25519, nil), "negotiated X25519")
 		require.NoError(t, checkHybridSupport("go1.23.12", "no:go_before_1.24", 0, probeErr))
 		require.ErrorContains(t, checkHybridSupport("go1.23.12", "no:go_before_1.24", tls.X25519MLKEM768, nil), "update the table")
+		// A Go release that the table does not describe fails with each probe
+		// result.
+		for _, goVersion := range []string{"devel go1.27-0123456789 Mon Dec 14 2026", ""} {
+			support := expectedHybridSupport(goVersion)
+			require.ErrorContains(t, checkHybridSupport(goVersion, support, 0, probeErr), "does not describe", goVersion)
+			require.ErrorContains(t, checkHybridSupport(goVersion, support, tls.X25519MLKEM768, nil), "does not describe", goVersion)
+		}
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
 		// The table must describe the runtime that runs the tests.
