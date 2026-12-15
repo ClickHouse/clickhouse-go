@@ -349,6 +349,7 @@ func TestTLSKeyExchange(t *testing.T) {
 				}
 
 				pingErr := entryPoint.ping(ctx, t, opts)
+				// The end of the ping, before the wait for late connections.
 				pingEnd := time.Now()
 				time.Sleep(lateConnectionWindow)
 				for _, reject := range rejected {
@@ -856,14 +857,16 @@ func describeConnectionError(err error, host, user, password string) string {
 
 // describePingError returns the text of the error of a connect and ping that
 // ended at end, with the text of describe. When end is not before deadline,
-// the end of the time limit of the test, the text says first that the limit
-// ended the connect and ping: the client can give such an end the same error
-// as one of its own timeouts, such as an i/o timeout.
+// the end of the time limit of the test, the text says first that the connect
+// and ping ended at or after the limit: the client can give an end by the
+// limit the same error as one of its own timeouts, such as an i/o timeout.
+// The text gives the time only, not the cause: a timeout of the client, or
+// another error, can also end the connect and ping after the limit.
 func describePingError(err error, deadline, end time.Time, describe func(error) string) string {
 	if end.Before(deadline) {
 		return describe(err)
 	}
-	return fmt.Sprintf("the time limit of the test (%s) ended it: %s", connectTimeLimit, describe(err))
+	return fmt.Sprintf("it ended at or after the time limit of the test (%s): %s", connectTimeLimit, describe(err))
 }
 
 // redactConnectionError removes the host, the user, the password, every text
@@ -1137,15 +1140,19 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			want string
 		}{
 			// An error just before the limit keeps its own text.
-			{errors.New("read tcp 10.1.2.3:51234->203.0.113.7:9440: read: connection reset by peer"), deadline.Add(-time.Millisecond),
+			{errors.New("read tcp 10.1.2.3:51234->203.0.113.7:9440: read: connection reset by peer"), deadline.Add(-time.Nanosecond),
 				"read tcp <redacted>-><redacted>: read: connection reset by peer"},
-			// The native protocol sets the deadline of the context on the socket.
+			// The native protocol sets the deadline of the context on the socket
+			// for the ping.
 			{errors.New("ping: failed to read packet from 203.0.113.7:9440 (conn_id=1, age=1m0s): read tcp 10.1.2.3:51234->203.0.113.7:9440: i/o timeout"), deadline,
-				"the time limit of the test (1m0s) ended it: ping: failed to read packet from <redacted> (conn_id=1, age=1m0s): read tcp <redacted>-><redacted>: i/o timeout"},
+				"it ended at or after the time limit of the test (1m0s): ping: failed to read packet from <redacted> (conn_id=1, age=1m0s): read tcp <redacted>-><redacted>: i/o timeout"},
 			{fmt.Errorf(`Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443": %w`, context.DeadlineExceeded), deadline.Add(2 * time.Second),
-				`the time limit of the test (1m0s) ended it: Post "<redacted>": context deadline exceeded`},
+				`it ended at or after the time limit of the test (1m0s): Post "<redacted>": context deadline exceeded`},
 			{&clickhouse.Exception{Code: 159, Message: "default: Timeout exceeded (pw-secret)"}, deadline.Add(time.Millisecond),
-				"the time limit of the test (1m0s) ended it: server error code 159"},
+				"it ended at or after the time limit of the test (1m0s): server error code 159"},
+			// The text after the note has the redactions of describe.
+			{errors.New("handshake of default with ABC123.us-east-2.aws.clickhouse.cloud (password pw-secret): i/o timeout"), deadline,
+				"it ended at or after the time limit of the test (1m0s): handshake of <redacted> with <redacted> (password <redacted>): i/o timeout"},
 		} {
 			require.Equal(t, tt.want, describePingError(tt.err, deadline, tt.end, describe))
 		}
