@@ -344,8 +344,8 @@ func TestEmptyDatabaseConfig(t *testing.T) {
 		TLS: tlsConfig,
 	}
 	conn, err := GetConnectionWithOptions(options)
-	defer conn.Close()
 	require.NoError(t, err)
+	defer conn.Close()
 
 	// Setup
 	err = conn.Exec(context.Background(), `DROP DATABASE IF EXISTS "default"`)
@@ -358,8 +358,8 @@ func TestEmptyDatabaseConfig(t *testing.T) {
 	}()
 
 	anotherConn, err := GetConnectionWithOptions(options)
-	defer anotherConn.Close()
 	require.NoError(t, err)
+	defer anotherConn.Close()
 	err = anotherConn.Ping(context.Background())
 	require.NoError(t, err)
 }

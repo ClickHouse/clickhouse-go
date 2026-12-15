@@ -53,7 +53,7 @@ func Test1839(t *testing.T) {
 					ctx := context.Background()
 					if test.variant {
 						clickhouse_tests.SkipOnCloud(t, "cannot modify Variant settings on cloud")
-						if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 4, 0) {
+						if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 24, 4, 0) {
 							t.Skip("unsupported clickhouse version for Variant type")
 						}
 						ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{

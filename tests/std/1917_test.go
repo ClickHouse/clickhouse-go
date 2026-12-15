@@ -48,7 +48,7 @@ func TestStd1917BigIntBindParameter(t *testing.T) {
 			// Wide integers (Int128/UInt128/Int256/UInt256) need a server that
 			// supports them; skip (rather than fail) on older ones, matching the
 			// native test and tests/std/bigint_test.go.
-			if !CheckMinServerVersion(conn, 21, 12, 0) {
+			if !CheckMinServerVersion(t, conn, 21, 12, 0) {
 				t.Skip("wide integers (Int128/UInt128/Int256/UInt256) require ClickHouse 21.12+")
 			}
 

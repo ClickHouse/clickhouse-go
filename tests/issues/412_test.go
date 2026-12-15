@@ -22,7 +22,7 @@ func TestIssue412(t *testing.T) {
 		})
 	)
 	require.NoError(t, err)
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 21, 9, 0) {
+	if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 		t.Skip(fmt.Errorf("unsupported clickhouse version"))
 		return
 	}

@@ -15,7 +15,7 @@ import (
 func setupTimeTest(t *testing.T, protocol clickhouse.Protocol) clickhouse.Conn {
 	conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 	require.NoError(t, err)
-	if !CheckMinServerServerVersion(conn, 25, 6, 0) {
+	if !CheckMinServerServerVersion(t, conn, 25, 6, 0) {
 		t.Skip("Time type not supported on this ClickHouse version")
 	}
 	return conn
@@ -34,7 +34,7 @@ func TestTime(t *testing.T) {
 
 		// Since 25.12, enable_time_time64_type defaults to 1, no need to set explicitly
 		// https://clickhouse.com/docs/operations/settings/settings#enable_time_time64_type
-		if !CheckMinServerServerVersion(conn, 25, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 12, 0) {
 			ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 				"enable_time_time64_type": 1,
 			}))
@@ -75,7 +75,7 @@ func TestTimeEdgeCases(t *testing.T) {
 		ctx := context.Background()
 		// Since 25.12, enable_time_time64_type defaults to 1, no need to set explicitly
 		// https://clickhouse.com/docs/operations/settings/settings#enable_time_time64_type
-		if !CheckMinServerServerVersion(conn, 25, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 12, 0) {
 			ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 				"enable_time_time64_type": 1,
 			}))
@@ -140,7 +140,7 @@ func TestTimeArray(t *testing.T) {
 		ctx := context.Background()
 		// Since 25.12, enable_time_time64_type defaults to 1, no need to set explicitly
 		// https://clickhouse.com/docs/operations/settings/settings#enable_time_time64_type
-		if !CheckMinServerServerVersion(conn, 25, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 12, 0) {
 			ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 				"enable_time_time64_type": 1,
 			}))
@@ -195,7 +195,7 @@ func TestTimeNullable(t *testing.T) {
 		ctx := context.Background()
 		// Since 25.12, enable_time_time64_type defaults to 1, no need to set explicitly
 		// https://clickhouse.com/docs/operations/settings/settings#enable_time_time64_type
-		if !CheckMinServerServerVersion(conn, 25, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 12, 0) {
 			ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 				"enable_time_time64_type": 1,
 			}))
@@ -252,7 +252,7 @@ func TestTimeMultipleRows(t *testing.T) {
 		ctx := context.Background()
 		// Since 25.12, enable_time_time64_type defaults to 1, no need to set explicitly
 		// https://clickhouse.com/docs/operations/settings/settings#enable_time_time64_type
-		if !CheckMinServerServerVersion(conn, 25, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 12, 0) {
 			ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 				"enable_time_time64_type": 1,
 			}))

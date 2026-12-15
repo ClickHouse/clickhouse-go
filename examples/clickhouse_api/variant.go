@@ -18,7 +18,11 @@ func VariantExample() error {
 		return err
 	}
 
-	if !CheckMinServerVersion(conn, 24, 4, 0) {
+	ok, err := CheckMinServerVersion(conn, 24, 4, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		fmt.Print("unsupported clickhouse version for Variant type")
 		return nil
 	}

@@ -25,7 +25,7 @@ func TestDecimalOverflow(t *testing.T) {
 			conn, err := clickhouse_tests.GetConnection(testSet, t, protocol, nil, nil, nil)
 			require.NoError(t, err)
 			t.Cleanup(func() { conn.Close() })
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 				t.Skip("unsupported clickhouse version")
 			}
 			runDecimal128Overflow(t, func(value decimal.Decimal) error {

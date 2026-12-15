@@ -59,10 +59,10 @@ type ClickHouseTestEnvironment struct {
 	Container   testcontainers.Container `json:"-"`
 }
 
-func (env *ClickHouseTestEnvironment) setVersion() {
+func (env *ClickHouseTestEnvironment) setVersion() error {
 	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	if err != nil {
-		panic(err)
+		return err
 	}
 	port := env.Port
 	var tlsConfig *tls.Config
@@ -72,7 +72,7 @@ func (env *ClickHouseTestEnvironment) setVersion() {
 	}
 	timeout, err := strconv.Atoi(GetEnv("CLICKHOUSE_DIAL_TIMEOUT", "10"))
 	if err != nil {
-		panic(err)
+		return err
 	}
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr:     []string{fmt.Sprintf("%s:%d", env.Host, port)},
@@ -86,16 +86,29 @@ func (env *ClickHouseTestEnvironment) setVersion() {
 		DialTimeout: time.Duration(timeout) * time.Second,
 	})
 	if err != nil {
-		panic(err)
+		return err
 	}
+	defer conn.Close()
 	v, err := conn.ServerVersion()
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("get the server version of the test environment: %w", err)
 	}
 	env.Version = v.Version
+	return nil
 }
 
-func CheckMinServerServerVersion(conn driver.Conn, major, minor, patch uint64) bool {
+// CheckMinServerServerVersion reports whether the server of conn has at least the given
+// version. When the version request fails, it fails t and stops the test.
+func CheckMinServerServerVersion(t testing.TB, conn driver.Conn, major, minor, patch uint64) bool {
+	t.Helper()
+	ok, err := ServerVersionAtLeast(conn, major, minor, patch)
+	require.NoError(t, err, "failed to get the server version")
+	return ok
+}
+
+// ServerVersionAtLeast reports whether the server of conn has at least the given version.
+// It returns the error of the version request. Use it where no testing.TB is available.
+func ServerVersionAtLeast(conn driver.Conn, major, minor, patch uint64) (bool, error) {
 	var v *driver.ServerVersion
 	err := retryOnSessionLock(func() error {
 		var e error
@@ -103,13 +116,13 @@ func CheckMinServerServerVersion(conn driver.Conn, major, minor, patch uint64) b
 		return e
 	})
 	if err != nil {
-		panic(err)
+		return false, err
 	}
 	return proto.CheckMinVersion(proto.Version{
 		Major: major,
 		Minor: minor,
 		Patch: patch,
-	}, v.Version)
+	}, v.Version), nil
 }
 
 // HTTP test connections pin a per-test session_id (see getHTTPConnection) so that a
@@ -300,7 +313,9 @@ func CreateClickHouseTestEnvironment(testSet string) (ClickHouseTestEnvironment,
 		ContainerIP: ip,
 		Database:    GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	testEnv.setVersion()
+	if err := testEnv.setVersion(); err != nil {
+		return ClickHouseTestEnvironment{}, errors.Join(err, clickhouseContainer.Terminate(ctx))
+	}
 
 	fmt.Printf("ClickHouse %s ready: Container=%s Host=%s TCP=%d HTTP=%d SSL=%d HTTPS=%d \n",
 		testEnv.Version.String(), testEnv.ContainerID[:12], testEnv.Host, testEnv.Port, testEnv.HttpPort, testEnv.SslPort, testEnv.HttpsPort)
@@ -363,7 +378,9 @@ func GetExternalTestEnvironment(testSet string) (ClickHouseTestEnvironment, erro
 		Host:      GetEnv("CLICKHOUSE_HOST", "localhost"),
 		Database:  GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	env.setVersion()
+	if err := env.setVersion(); err != nil {
+		return ClickHouseTestEnvironment{}, err
+	}
 	return env, nil
 }
 
@@ -517,7 +534,11 @@ func GetConnectionWithOptions(options *clickhouse.Options) (driver.Conn, error) 
 		return nil, err
 	}
 	defer conn.Close()
-	if CheckMinServerServerVersion(conn, 22, 8, 0) {
+	ok, err := ServerVersionAtLeast(conn, 22, 8, 0)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		options.Settings["database_replicated_enforce_synchronous_settings"] = "1"
 	}
 	options.Settings["insert_quorum"], err = strconv.Atoi(GetEnv("CLICKHOUSE_QUORUM_INSERT", "1"))

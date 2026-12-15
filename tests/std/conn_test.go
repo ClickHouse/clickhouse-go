@@ -147,6 +147,7 @@ func TestStdHTTPEmptyResponse(t *testing.T) {
 	for name, dsn := range dsns {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetConnectionFromDSN(dsn)
+			require.NoError(t, err)
 			defer func() {
 				conn.Exec("DROP TABLE empty_example")
 			}()
@@ -288,7 +289,7 @@ func TestHttpConnWithOptions(t *testing.T) {
 		}
 	}()
 	require.NoError(t, err)
-	conn := GetConnectionWithOptions(&clickhouse.Options{
+	conn, err := GetConnectionWithOptions(&clickhouse.Options{
 		Addr:     []string{fmt.Sprintf("%s:%d", env.Host, nginxEnv.HttpPort)},
 		Protocol: clickhouse.HTTP,
 		Auth: clickhouse.Auth{
@@ -305,6 +306,7 @@ func TestHttpConnWithOptions(t *testing.T) {
 		},
 		HttpUrlPath: "clickhouse",
 	})
+	require.NoError(t, err)
 	require.NoError(t, conn.Ping())
 	var one int
 	require.NoError(t, conn.QueryRow("SELECT 1").Scan(&one))
