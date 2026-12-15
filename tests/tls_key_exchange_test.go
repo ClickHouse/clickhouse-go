@@ -15,6 +15,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"net/http"
 	"os"
 	"regexp"
 	"runtime"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,7 +110,8 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // or only classical groups.
 //
 // Each connect and ping must make exactly one TLS connection, with TLS 1.3
-// and a hybrid post-quantum key exchange, such as X25519MLKEM768. A server
+// and a hybrid post-quantum key exchange, such as X25519MLKEM768. Over HTTPS,
+// it must also make exactly one TCP connection. A server
 // that selects a classical group fails the test, so it fails until the Cloud
 // rollout of the hybrid group reaches the service. While the rollout reaches
 // only a part of the connections, the test can fail on one run and pass on
@@ -220,6 +223,15 @@ func TestTLSKeyExchange(t *testing.T) {
 					states = append(states, state)
 					return nil
 				}
+				// VerifyConnection does not see a try that ends before the
+				// certificate, such as a plain TCP connection, or a TLS handshake
+				// that the server stops after the ClientHello. Over HTTPS, the test
+				// also counts the TCP connections of the transport of the client.
+				// The native dial has no such hook.
+				var tcpConnections atomic.Int64
+				if useHTTP {
+					opts.TransportFunc = countTCPConnections(&tcpConnections)
+				}
 
 				pingErr := entryPoint.ping(t, opts)
 
@@ -245,12 +257,33 @@ func TestTLSKeyExchange(t *testing.T) {
 				if n := len(handshakes); n != 1 {
 					t.Fatalf("the client made %d TLS connections for one connect and ping, want 1", n)
 				}
+				if n := tcpConnections.Load(); useHTTP && n != 1 {
+					t.Fatalf("the HTTP transport of the client made %d TCP connections for one connect and ping, want 1", n)
+				}
 				if err := checkKeyExchange(handshakes[0], hybridSupport); err != nil {
 					t.Fatal(err)
 				}
 			})
 		}
 	})
+}
+
+// countTCPConnections returns a TransportFunc that counts the TCP connections
+// that the HTTP transport of the client dials. It keeps the transport of the
+// client, with its TLS configuration, and wraps only its DialContext, which
+// the transport uses for each connection, also for a connection with TLS.
+func countTCPConnections(n *atomic.Int64) func(*http.Transport) (http.RoundTripper, error) {
+	return func(rt *http.Transport) (http.RoundTripper, error) {
+		dial := rt.DialContext
+		if dial == nil || rt.DialTLSContext != nil {
+			return nil, errors.New("the test cannot count the TCP connections of the HTTP transport of the client: it has no DialContext, or it has a DialTLSContext")
+		}
+		rt.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			n.Add(1)
+			return dial(ctx, network, addr)
+		}
+		return rt, nil
+	}
 }
 
 // checkKeyExchange checks the TLS handshake of a connection: TLS 1.3, and a
@@ -704,6 +737,30 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			support := expectedHybridSupport(goVersion)
 			require.ErrorContains(t, checkHybridSupport(goVersion, support, 0, probeErr), "does not describe", goVersion)
 			require.ErrorContains(t, checkHybridSupport(goVersion, support, tls.X25519MLKEM768, nil), "does not describe", goVersion)
+		}
+	})
+	t.Run("countTCPConnections", func(t *testing.T) {
+		errDial := errors.New("dial")
+		var n atomic.Int64
+		rt := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
+			return nil, errDial
+		}}
+		got, err := countTCPConnections(&n)(rt)
+		require.NoError(t, err)
+		require.Same(t, rt, got)
+		for range 2 {
+			_, err := rt.DialContext(context.Background(), "tcp", "127.0.0.1:1")
+			require.ErrorIs(t, err, errDial)
+		}
+		require.EqualValues(t, 2, n.Load())
+		// A transport with no DialContext, or with a TLS dial of its own, does
+		// not dial its TLS connections through DialContext.
+		for _, rt := range []*http.Transport{
+			{},
+			{DialContext: rt.DialContext, DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return nil, errDial }},
+		} {
+			_, err := countTCPConnections(&n)(rt)
+			require.ErrorContains(t, err, "cannot count")
 		}
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
