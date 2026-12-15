@@ -40,8 +40,9 @@ var hybridKeyExchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768
 
 // goHybridSupport is the support for a hybrid post-quantum key exchange that
 // each Go release must have, as rows of the first release that has it:
-// crypto/tls offers X25519MLKEM768 by default since Go 1.24. go.mod requires
-// a newer Go, so each runtime that builds this test must have support.
+// crypto/tls offers X25519MLKEM768 by default since Go 1.24 (Go 1.23 offers
+// only the draft group X25519Kyber768Draft00). go.mod requires a newer Go, so
+// each runtime that builds this test must have support.
 //
 // GODEBUG settings (also the defaults of go.mod) and FIPS 140-3 mode are not
 // in the table. checkHybridSupport compares the table with a handshake of the

@@ -92,26 +92,31 @@ jobs:
           CH_EXPECT_TLS13: "1"
           GOTOOLCHAIN: "local"
         # `go test -run` passes with no handshake when the test is renamed, skipped or
-        # filtered out. So the step also checks the log: for each protocol and entry point of
-        # the test, exactly one PQ-TLS line, with TLS 1.3 and a hybrid group. Each Go release
-        # of the matrix has hybrid support, so each line must say hybrid_support=yes.
+        # filtered out. So the step also checks the log: exactly one PQ-TLS record for each
+        # protocol and entry point of the test (6 records in all, each on its own line), with
+        # its fields in order, TLS 1.3 and a hybrid group. Each Go release of the matrix has
+        # hybrid support, so each record must say hybrid_support=yes.
         run: |
           log="$RUNNER_TEMP/tls-key-exchange.log"
           go test -count=1 -v -run '^TestTLSKeyExchange$' ./tests/ | tee "$log"
-          if ! grep -qF -- '--- PASS: TestTLSKeyExchange (' "$log"; then
+          if ! grep -aqF -- '--- PASS: TestTLSKeyExchange (' "$log"; then
             echo "::error::TestTLSKeyExchange did not pass"
             exit 1
           fi
-          hybrid='X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024'
           failed=0
+          records=$( (grep -aoF -- 'PQ-TLS protocol=' "$log" || true) | wc -l)
+          if [ "$records" -ne 6 ]; then
+            echo "::error::TestTLSKeyExchange logged $records PQ-TLS records; want 6"
+            failed=1
+          fi
+          hybrid='X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024'
           for protocol in native https; do
             for client in Open OpenDB ParseDSN; do
-              line="PQ-TLS protocol=$protocol .*client=$client\b"
-              all=$(grep -cE -- "$line" "$log" || true)
-              good=$(grep -E -- "$line" "$log" |
-                grep -cE -- "tls=TLSv1\.3 group=($hybrid) hybrid_support=yes " || true)
-              if [ "$all" -ne 1 ] || [ "$good" -ne 1 ]; then
-                echo "::error::TestTLSKeyExchange $protocol $client: $all TLS connections, $good with tls=TLSv1.3, a hybrid group and hybrid_support=yes; want 1"
+              record="PQ-TLS protocol=$protocol tls=TLSv1\.3 group=($hybrid) hybrid_support=yes"
+              record="$record stack=Go [^ ]+ crypto/tls cloud=[^ ]+ strict=1 client=$client\$"
+              good=$(grep -acE -- "$record" "$log" || true)
+              if [ "$good" -ne 1 ]; then
+                echo "::error::TestTLSKeyExchange $protocol $client: $good PQ-TLS records with tls=TLSv1.3, a hybrid group and hybrid_support=yes; want 1"
                 failed=1
               fi
             done
