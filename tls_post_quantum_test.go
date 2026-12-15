@@ -42,7 +42,8 @@ import (
 // too. A server that accepts only X25519 must still get a completed handshake,
 // with X25519. Each connect makes exactly one TLS connection: the client does
 // not try again with other groups when the server refuses its first
-// ClientHello.
+// ClientHello. Each client connects two times, and its second ClientHello must
+// be the same as its first, also after a failed handshake.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	const dialTimeout = 5 * time.Second
 	cert, roots := newTLSTestCertificate(t)
@@ -56,21 +57,22 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		{"native", Native, "clickhouse", serveNativeTLSHello},
 		{"http", HTTP, "https", serveHTTPTLSHello},
 	}
-	// Each entry point makes one TLS connection: the TLS handshake and the
-	// server hello. The TLS configuration comes from Options.TLS or from a DSN
-	// with secure=true.
+	// Each entry point opens a client. Each call of the connect function that
+	// it returns makes one TLS connection of that client: the TLS handshake and
+	// the server hello. The TLS configuration comes from Options.TLS or from a
+	// DSN with secure=true.
 	entryPoints := []struct {
 		name string
 		// userTLS is true when the user gives the tls.Config, and can thus set
 		// its CurvePreferences.
 		userTLS bool
-		connect func(t *testing.T, protocol Protocol, dsnScheme, addr string, curves []tls.CurveID) error
+		open    func(t *testing.T, protocol Protocol, dsnScheme, addr string, curves []tls.CurveID) (connect func() error)
 	}{
 		{
 			name:    "Open/Options.TLS",
 			userTLS: true,
-			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
-				return connectOpen(t, &Options{
+			open: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) func() error {
+				return openClient(t, &Options{
 					Addr:        []string{addr},
 					Protocol:    protocol,
 					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
@@ -81,7 +83,7 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		{
 			name:    "Open/ParseDSN",
 			userTLS: true,
-			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string, curves []tls.CurveID) error {
+			open: func(t *testing.T, _ Protocol, dsnScheme, addr string, curves []tls.CurveID) func() error {
 				opt, err := ParseDSN(fmt.Sprintf("%s://%s?secure=true", dsnScheme, addr))
 				require.NoError(t, err)
 				require.NotNil(t, opt.TLS)
@@ -90,7 +92,7 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 					opt.TLS.CurvePreferences = curves
 				}
 				opt.DialTimeout = dialTimeout
-				return connectOpen(t, opt)
+				return openClient(t, opt)
 			},
 		},
 		{
@@ -98,8 +100,8 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			// dials the second address.
 			name:    "Open/Options.TLS/second address",
 			userTLS: true,
-			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
-				return connectOpen(t, &Options{
+			open: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) func() error {
+				return openClient(t, &Options{
 					Addr:        []string{refusedAddr(t), addr},
 					Protocol:    protocol,
 					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
@@ -110,8 +112,8 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		{
 			name:    "OpenDB/Options.TLS",
 			userTLS: true,
-			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
-				return connectSQL(t, OpenDB(&Options{
+			open: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) func() error {
+				return openSQL(t, OpenDB(&Options{
 					Addr:        []string{addr},
 					Protocol:    protocol,
 					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
@@ -122,8 +124,8 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		{
 			name:    "OpenDB/Options.TLS/second address",
 			userTLS: true,
-			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
-				return connectSQL(t, OpenDB(&Options{
+			open: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) func() error {
+				return openSQL(t, OpenDB(&Options{
 					Addr:        []string{refusedAddr(t), addr},
 					Protocol:    protocol,
 					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
@@ -134,8 +136,8 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		{
 			name:    "sql.OpenDB/Connector",
 			userTLS: true,
-			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
-				return connectSQL(t, sql.OpenDB(Connector(&Options{
+			open: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) func() error {
+				return openSQL(t, sql.OpenDB(Connector(&Options{
 					Addr:        []string{addr},
 					Protocol:    protocol,
 					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
@@ -147,10 +149,10 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			// sql.Open takes only a DSN, and a DSN cannot name a CA, so the
 			// client does not verify the certificate here.
 			name: "sql.Open/DSN",
-			connect: func(t *testing.T, _ Protocol, dsnScheme, addr string, _ []tls.CurveID) error {
+			open: func(t *testing.T, _ Protocol, dsnScheme, addr string, _ []tls.CurveID) func() error {
 				db, err := sql.Open("clickhouse", fmt.Sprintf("%s://%s?secure=true&skip_verify=true&dial_timeout=%s", dsnScheme, addr, dialTimeout))
 				require.NoError(t, err)
-				return connectSQL(t, db, dialTimeout)
+				return openSQL(t, db, dialTimeout)
 			},
 		},
 	}
@@ -237,24 +239,27 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 					}
 					addr, handshakes := p.serve(t, serverTLS)
 
-					err := e.connect(t, p.protocol, p.dsnScheme, addr, c.clientGroups)
-					if c.want == 0 {
-						require.Error(t, err)
-					} else {
-						require.NoError(t, err)
+					connect := e.open(t, p.protocol, p.dsnScheme, addr, c.clientGroups)
+					for i := range 2 {
+						err := connect()
+						if c.want == 0 {
+							require.Error(t, err, "connect %d", i+1)
+						} else {
+							require.NoError(t, err, "connect %d", i+1)
+						}
 					}
 
 					// A test server records a connection before it sends data or
 					// a handshake failure, and connect waits for one of the two.
 					offered, negotiated := handshakes.get(t)
-					require.Equal(t, []clientHello{wantOffered}, offered,
-						"first ClientHello of each TLS connection: got %v, want [%v]", offered, wantOffered)
+					require.Equal(t, []clientHello{wantOffered, wantOffered}, offered,
+						"first ClientHello of each TLS connection: got %v, want two times %v", offered, wantOffered)
 					if c.want == 0 {
 						require.Empty(t, negotiated, "completed handshakes: %v", negotiated)
 						return
 					}
-					require.Equal(t, []tls.CurveID{c.want}, negotiated,
-						"group of each completed handshake: got %v, want [%v]", negotiated, c.want)
+					require.Equal(t, []tls.CurveID{c.want, c.want}, negotiated,
+						"group of each completed handshake: got %v, want two times %v", negotiated, c.want)
 				})
 			}
 		}
@@ -403,6 +408,10 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		shares, err := parseKeyShareGroups(clientHelloRecord(x25519))
 		require.NoError(t, err)
 		require.Equal(t, []tls.CurveID{tls.X25519}, shares)
+		// Two key shares, X25519 and P-256.
+		shares, err = parseKeyShareGroups(clientHelloRecord(append(slices.Clone(x25519), 0x00, 0x17, 0x00, 0x02, 0xcc, 0xdd)))
+		require.NoError(t, err)
+		require.Equal(t, []tls.CurveID{tls.X25519, tls.CurveP256}, shares)
 
 		tls12 := plainClientHelloRecord(t, &tls.Config{ServerName: "127.0.0.1", MaxVersion: tls.VersionTLS12})
 		for _, c := range []struct {
@@ -475,25 +484,40 @@ func refusedAddr(t *testing.T) string {
 	return addr
 }
 
-func connectOpen(t *testing.T, opt *Options) error {
+// openClient opens a client with Open, and returns a function that makes a
+// new connection of the client. Each call waits until the lifetime of the
+// connections in the pool has expired, so that the client dials again.
+func openClient(t *testing.T, opt *Options) func() error {
 	t.Helper()
+	// The pool checks the lifetimes with a ticker of this period, so a very
+	// short lifetime keeps a CPU busy.
+	const lifetime = 5 * time.Millisecond
+	opt.ConnMaxLifetime = lifetime
 	conn, err := Open(opt)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, conn.Close()) })
-	_, err = conn.ServerVersion()
-	return err
-}
-
-func connectSQL(t *testing.T, db *sql.DB, timeout time.Duration) error {
-	t.Helper()
-	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	conn, err := db.Conn(ctx)
-	if err != nil {
+	return func() error {
+		time.Sleep(2 * lifetime)
+		_, err := conn.ServerVersion()
 		return err
 	}
-	return conn.Close()
+}
+
+// openSQL returns a function that makes a new connection of db. Each
+// connection stays open until the test ends, so each call dials.
+func openSQL(t *testing.T, db *sql.DB, timeout time.Duration) func() error {
+	t.Helper()
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	return func() error {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		conn, err := db.Conn(ctx)
+		if err != nil {
+			return err
+		}
+		t.Cleanup(func() { require.NoError(t, conn.Close()) })
+		return nil
+	}
 }
 
 // newTLSTestCertificate returns a self-signed server certificate for 127.0.0.1
