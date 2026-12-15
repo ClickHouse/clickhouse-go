@@ -92,9 +92,10 @@ func execGODEBUG() (string, bool) {
 const lateConnectionWindow = 500 * time.Millisecond
 
 // connectTimeLimit is the time limit of each connect and ping of
-// TestTLSKeyExchange, as a context deadline. The limit is absolute: a timeout
-// of the client can be an idle timeout, which a server that sends its answer
-// slowly does not reach.
+// TestTLSKeyExchange, as a context deadline. A timeout of the client can be an
+// idle timeout, which a server that sends its answer slowly does not reach,
+// but the deadline is absolute. The native dial and hello take no context:
+// they end at the DialTimeout of the client.
 const connectTimeLimit = time.Minute
 
 // unknownGoRelease is the support of a Go release that goHybridSupport does
@@ -1139,9 +1140,13 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			end  time.Time
 			want string
 		}{
-			// An error just before the limit keeps its own text.
+			// An error just before the limit keeps its own text, also a timeout
+			// of the client.
 			{errors.New("read tcp 10.1.2.3:51234->203.0.113.7:9440: read: connection reset by peer"), deadline.Add(-time.Nanosecond),
 				"read tcp <redacted>-><redacted>: read: connection reset by peer"},
+			{context.DeadlineExceeded, deadline.Add(-time.Nanosecond), "context deadline exceeded"},
+			// The note depends on the time only, not on the error.
+			{io.EOF, deadline, "it ended at or after the time limit of the test (1m0s): EOF"},
 			// The native protocol sets the deadline of the context on the socket
 			// for the ping.
 			{errors.New("ping: failed to read packet from 203.0.113.7:9440 (conn_id=1, age=1m0s): read tcp 10.1.2.3:51234->203.0.113.7:9440: i/o timeout"), deadline,
