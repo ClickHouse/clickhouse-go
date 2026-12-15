@@ -806,15 +806,19 @@ cycles:
 				// The connection was idle while the other cases ran. An HTTP connection that
 				// is idle for longer than the keep-alive timeout of the server is closed. The
 				// ping, not recorded, opens a new connection before the cycle, so that the
-				// cycle times do not include it.
+				// cycle times do not include it. After a failed ping, the cycle is not run: its
+				// first query would open the connection.
 				var notRecorded *recorder
-				if err := notRecorded.timed(sc.name, protocol, "ping", func(ctx context.Context) error { return conn.Ping(ctx) }); err != nil && !errors.Is(err, errBudget) {
-					t.Logf("%s, %s, iteration %d, ping: %s", sc.name, protocol, i, tg.describe(err))
+				err := notRecorded.timed(sc.name, protocol, "ping", func(ctx context.Context) error { return conn.Ping(ctx) })
+				rows := 0
+				if err == nil {
+					table := fmt.Sprintf("probe_%s_%d", protocol, i)
+					rows, err = cycle(rec, sc.name, protocol, conn, table)
+				} else if !errors.Is(err, errBudget) {
+					err = fmt.Errorf("ping before the cycle: %w", err)
 				}
-				table := fmt.Sprintf("probe_%s_%d", protocol, i)
-				rows, err := cycle(rec, sc.name, protocol, conn, table)
 				if errors.Is(err, errBudget) {
-					stopped = fmt.Sprintf("the run took more than %s", runBudget)
+					stopped = err.Error()
 					break cycles
 				}
 				if err != nil {
@@ -902,6 +906,10 @@ cycles:
 				}
 			}
 			k := key{group: sc.name, protocol: protocol}
+			if conns[k] == nil {
+				fmt.Fprintf(&report, "| %s | %s | left out: its connection does not have the settings (see the log) | | | | |\n", sc.name, protocol)
+				continue
+			}
 			fmt.Fprintf(&report, "| %s | %s | %s | %s | %s | %d | %d |\n", sc.name, protocol, fmtMS(client), fmtMS(server), replicas[k], wrongRows[k], errorCount[k])
 		}
 	}
