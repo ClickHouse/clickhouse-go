@@ -23,35 +23,58 @@ func Test2338(t *testing.T) {
 	}
 	env, err := clickhouse_tests.GetTestEnvironment(testSet)
 	require.NoError(t, err)
+	t.Setenv("CLICKHOUSE_USE_DOCKER", "false")
+	t.Setenv("CLICKHOUSE_HOST", env.Host)
+	t.Setenv("CLICKHOUSE_PORT", strconv.Itoa(env.Port))
+	t.Setenv("CLICKHOUSE_USERNAME", env.Username)
+	t.Setenv("CLICKHOUSE_PASSWORD", env.Password)
+	_, err = clickhouse_tests.GetTestEnvironment(testSet)
+	require.NoError(t, err)
 
 	proxy := startCountingProxy(t, net.JoinHostPort(env.Host, strconv.Itoa(env.Port)))
 	host, port, err := net.SplitHostPort(proxy.addr())
 	require.NoError(t, err)
-	t.Setenv("CLICKHOUSE_USE_DOCKER", "false")
 	t.Setenv("CLICKHOUSE_HOST", host)
 	t.Setenv("CLICKHOUSE_PORT", port)
-	t.Setenv("CLICKHOUSE_USERNAME", env.Username)
-	t.Setenv("CLICKHOUSE_PASSWORD", env.Password)
 
-	// A failed version request fails only its call: the next call reads the version again.
+	// Another address has its own version request, and a failed request fails only its call.
 	proxy.refuse.Store(true)
 	_, err = clickhouse_tests.GetTestEnvironment(testSet)
 	require.Error(t, err)
 	require.EqualValues(t, 1, proxy.accepted.Load())
 	proxy.refuse.Store(false)
 
+	const calls = 8
+	envs := make([]clickhouse_tests.ClickHouseTestEnvironment, calls)
+	errs := make([]error, calls)
+	var wg sync.WaitGroup
+	for i := range calls {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			envs[i], errs[i] = clickhouse_tests.GetTestEnvironment(testSet)
+		}()
+	}
+	wg.Wait()
+	for i := range calls {
+		require.NoError(t, errs[i])
+		require.Equal(t, env.Version, envs[i].Version)
+	}
 	for range 3 {
-		got, err := clickhouse_tests.GetTestEnvironment(testSet)
-		require.NoError(t, err)
-		require.Equal(t, env.Version, got.Version)
-
 		conn, err := clickhouse_tests.GetConnectionTCP(testSet, nil, nil, nil)
 		require.NoError(t, err)
 		require.NoError(t, conn.Close())
 	}
 	require.EqualValues(t, 2, proxy.accepted.Load(), "connections to read the server version")
+
+	// Another user has its own version request.
+	t.Setenv("CLICKHOUSE_PASSWORD", env.Password+"-wrong")
+	_, err = clickhouse_tests.GetTestEnvironment(testSet)
+	require.Error(t, err)
+	require.EqualValues(t, 3, proxy.accepted.Load())
+
 	require.Eventually(t, func() bool { return proxy.open.Load() == 0 }, 5*time.Second, 10*time.Millisecond,
-		"the connection that read the server version is not closed")
+		"a connection that read the server version is not closed")
 }
 
 // countingProxy forwards TCP connections to a target address. It counts the connections

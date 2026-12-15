@@ -61,22 +61,34 @@ type ClickHouseTestEnvironment struct {
 }
 
 func (env *ClickHouseTestEnvironment) setVersion() error {
-	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	addr, tlsConfig, err := env.versionAddr()
 	if err != nil {
 		return err
 	}
-	port := env.Port
-	var tlsConfig *tls.Config
-	if useSSL {
-		tlsConfig = &tls.Config{}
-		port = env.SslPort
+	return env.readVersion(addr, tlsConfig)
+}
+
+// versionAddr returns the address that the version request connects to, and its TLS
+// configuration (nil for no TLS).
+func (env *ClickHouseTestEnvironment) versionAddr() (string, *tls.Config, error) {
+	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	if err != nil {
+		return "", nil, err
 	}
+	if useSSL {
+		return fmt.Sprintf("%s:%d", env.Host, env.SslPort), &tls.Config{}, nil
+	}
+	return fmt.Sprintf("%s:%d", env.Host, env.Port), nil, nil
+}
+
+// readVersion sets env.Version to the version of the server at addr.
+func (env *ClickHouseTestEnvironment) readVersion(addr string, tlsConfig *tls.Config) error {
 	timeout, err := strconv.Atoi(GetEnv("CLICKHOUSE_DIAL_TIMEOUT", "10"))
 	if err != nil {
 		return err
 	}
 	conn, err := clickhouse.Open(&clickhouse.Options{
-		Addr:     []string{fmt.Sprintf("%s:%d", env.Host, port)},
+		Addr:     []string{addr},
 		Settings: nil,
 		Auth: clickhouse.Auth{
 			Database: "default",
@@ -98,11 +110,10 @@ func (env *ClickHouseTestEnvironment) setVersion() error {
 	return nil
 }
 
-// externalServer identifies the server and the user that setVersion connects to.
+// externalServer identifies the server and the user of a version request.
 type externalServer struct {
-	host     string
-	port     int
-	useSSL   bool
+	addr     string
+	tls      bool
 	username string
 	password string
 }
@@ -116,21 +127,19 @@ var (
 // server only once in the test process, so that each helper call does not open one more
 // connection. A failed request is not kept: it fails only the calling test.
 func (env *ClickHouseTestEnvironment) setExternalVersion() error {
-	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	addr, tlsConfig, err := env.versionAddr()
 	if err != nil {
 		return err
 	}
-	key := externalServer{host: env.Host, port: env.Port, useSSL: useSSL, username: env.Username, password: env.Password}
-	if useSSL {
-		key.port = env.SslPort
-	}
+	key := externalServer{addr: addr, tls: tlsConfig != nil, username: env.Username, password: env.Password}
+	// The lock is held during the request, so that concurrent calls make one request.
 	externalVersionsMu.Lock()
 	defer externalVersionsMu.Unlock()
 	if v, ok := externalVersions[key]; ok {
 		env.Version = v
 		return nil
 	}
-	if err := env.setVersion(); err != nil {
+	if err := env.readVersion(addr, tlsConfig); err != nil {
 		return err
 	}
 	externalVersions[key] = env.Version
