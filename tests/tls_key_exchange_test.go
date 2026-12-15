@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -33,6 +35,15 @@ const (
 // hybridKeyExchanges are the hybrid post-quantum key exchanges of crypto/tls.
 var hybridKeyExchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
 
+// defaultModeKeyExchanges are the key exchanges that pass when strict mode is
+// off: the hybrid ones, and the classical ones that a server can select from
+// the key shares of a client with the default settings of crypto/tls. That
+// client sends a share for X25519MLKEM768 and one classical share: X25519, or
+// P-384 in the Go releases that send P-384 in place of X25519 (for example
+// Go 1.26.12; GODEBUG tlsdemote256ecc). X25519 is also the classical fallback
+// of ClickHouse Cloud. A client that offers only P-256 or P-521 fails.
+var defaultModeKeyExchanges = append(slices.Clone(hybridKeyExchanges), tls.X25519, tls.CurveP384)
+
 // cloudHostName matches a ClickHouse Cloud host name, for example in the
 // names of a certificate.
 var cloudHostName = regexp.MustCompile(`(?i)[a-z0-9*.-]+\.(clickhouse\.cloud|clickhouse-staging\.com)`)
@@ -43,16 +54,18 @@ var cloudHostName = regexp.MustCompile(`(?i)[a-z0-9*.-]+\.(clickhouse\.cloud|cli
 var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.]+(?:%[^\]\s]+)?\]:\d+`)
 
 // TestTLSKeyExchange connects to the server over native TLS and over HTTPS,
-// through Open and through OpenDB, with the TLS configuration of the other
-// tests: the default key exchange settings of crypto/tls. The "Tests cloud"
-// workflow runs it with ClickHouse Cloud. It runs only when CH_EXPECT_TLS13
-// or CH_EXPECT_HYBRID_KEX is set, because a self-hosted server can allow
-// only TLS 1.2.
+// with the default key exchange settings of crypto/tls: through Open and
+// through OpenDB with the TLS configuration of the other tests, and through
+// Open with the TLS configuration that ParseDSN makes for secure=true. The
+// "Tests cloud" workflow runs it with ClickHouse Cloud. It runs only when
+// CH_EXPECT_TLS13 or CH_EXPECT_HYBRID_KEX is set, because a self-hosted
+// server can allow only TLS 1.2.
 //
-// The handshake must use TLS 1.3. The test passes with the hybrid group
-// X25519MLKEM768 and with a classical group, because the server selects the
-// group: an endpoint that does not offer the hybrid group yet must not fail
-// the test. In strict mode, the key exchange must be hybrid.
+// Each connect and ping must make exactly one TLS connection, with TLS 1.3.
+// The test passes with the hybrid group X25519MLKEM768 and with the classical
+// fallbacks in defaultModeKeyExchanges, because the server selects the group:
+// an endpoint that does not offer the hybrid group yet must not fail the
+// test. In strict mode, the key exchange must be hybrid.
 //
 // Go offers X25519MLKEM768 by default since Go 1.24, and go.mod requires a
 // newer Go, so each runtime that builds this test has hybrid support, unless
@@ -60,8 +73,8 @@ var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients. No message of the test names
-// the host, the user or the password, and the error of a connection does not
-// show its IP address.
+// the host, the user or the password, the error of a connection does not
+// show its IP address, and a server error shows only its code.
 func TestTLSKeyExchange(t *testing.T) {
 	expectTLS13 := envFlag(t, envExpectTLS13)
 	strict := envFlag(t, envExpectHybridKEX)
@@ -74,8 +87,8 @@ func TestTLSKeyExchange(t *testing.T) {
 		t.Fatalf("%s and %s need CLICKHOUSE_USE_SSL=true", envExpectTLS13, envExpectHybridKEX)
 	}
 	env := suiteEnvironment(t)
-	redact := func(e error) string {
-		return redactConnectionError(e.Error(), env.Host, env.Username, env.Password)
+	describe := func(e error) string {
+		return describeConnectionError(e, env.Host, env.Username, env.Password)
 	}
 	strictFlag := 0
 	if strict {
@@ -83,31 +96,54 @@ func TestTLSKeyExchange(t *testing.T) {
 	}
 	hybridSupport := hybridSupport(godebugSettings())
 
-	apis := []struct {
-		name string
-		ping func(t *testing.T, opts *clickhouse.Options) error
-	}{
-		{"Open", func(t *testing.T, opts *clickhouse.Options) error {
-			conn, err := clickhouse.Open(opts)
-			if err != nil {
-				return fmt.Errorf("open: %w", err)
+	optionsFromEnv := func(t *testing.T, useHTTP bool) *clickhouse.Options {
+		opts := ClientOptionsFromEnv(env, nil, useHTTP)
+		return &opts
+	}
+	// The ping has a deadline, because the transport of OpenDB over HTTPS has
+	// no timeout for the TLS handshake.
+	pingContext := func(t *testing.T) context.Context {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		t.Cleanup(cancel)
+		return ctx
+	}
+	open := func(t *testing.T, opts *clickhouse.Options) error {
+		conn, err := clickhouse.Open(opts)
+		if err != nil {
+			return fmt.Errorf("open: %w", err)
+		}
+		t.Cleanup(func() {
+			if closeErr := conn.Close(); closeErr != nil {
+				t.Errorf("close: %s", describe(closeErr))
 			}
-			t.Cleanup(func() {
-				if closeErr := conn.Close(); closeErr != nil {
-					t.Errorf("close: %s", redact(closeErr))
-				}
-			})
-			return conn.Ping(context.Background())
-		}},
-		{"OpenDB", func(t *testing.T, opts *clickhouse.Options) error {
+		})
+		return conn.Ping(pingContext(t))
+	}
+	entryPoints := []struct {
+		name    string
+		options func(t *testing.T, useHTTP bool) *clickhouse.Options
+		ping    func(t *testing.T, opts *clickhouse.Options) error
+	}{
+		{"Open", optionsFromEnv, open},
+		{"OpenDB", optionsFromEnv, func(t *testing.T, opts *clickhouse.Options) error {
 			db := clickhouse.OpenDB(opts)
 			t.Cleanup(func() {
 				if closeErr := db.Close(); closeErr != nil {
-					t.Errorf("close: %s", redact(closeErr))
+					t.Errorf("close: %s", describe(closeErr))
 				}
 			})
-			return db.PingContext(context.Background())
+			return db.PingContext(pingContext(t))
 		}},
+		// ParseDSN makes its own TLS configuration for secure=true.
+		{"ParseDSN", func(t *testing.T, useHTTP bool) *clickhouse.Options {
+			opts := ClientOptionsFromEnv(env, nil, useHTTP)
+			parsed, err := clickhouse.ParseDSN(OptionsToDSN(&opts))
+			if err != nil {
+				// The error can show the DSN, which has the password.
+				t.Fatal("ParseDSN cannot parse the DSN of the test options")
+			}
+			return parsed
+		}, open},
 	}
 
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
@@ -116,9 +152,9 @@ func TestTLSKeyExchange(t *testing.T) {
 		if useHTTP {
 			logProtocol = "https"
 		}
-		for _, api := range apis {
-			t.Run(api.name, func(t *testing.T) {
-				opts := ClientOptionsFromEnv(env, nil, useHTTP)
+		for _, entryPoint := range entryPoints {
+			t.Run(entryPoint.name, func(t *testing.T) {
+				opts := entryPoint.options(t, useHTTP)
 				require.NotNil(t, opts.TLS)
 				// VerifyConnection only records the state of each handshake. It
 				// does not change the key exchange settings of the connection.
@@ -136,7 +172,7 @@ func TestTLSKeyExchange(t *testing.T) {
 					return nil
 				}
 
-				pingErr := api.ping(t, &opts)
+				pingErr := entryPoint.ping(t, opts)
 
 				// Log the handshakes also when the ping fails after them.
 				mu.Lock()
@@ -154,17 +190,24 @@ func TestTLSKeyExchange(t *testing.T) {
 					)
 				}
 				if pingErr != nil {
-					t.Fatalf("ping: %s", redact(pingErr))
+					t.Fatalf("ping: %s", describe(pingErr))
 				}
-				require.NotEmpty(t, handshakes, "the client made no TLS handshake")
-				for _, state := range handshakes {
-					require.Equal(t, uint16(tls.VersionTLS13), state.Version,
-						"TLS version is %s, want TLSv1.3", tlsVersionName(state.Version))
-					require.NotZero(t, state.CurveID, "the TLS 1.3 handshake has no key exchange group")
-					if strict && !slices.Contains(hybridKeyExchanges, state.CurveID) {
-						t.Fatalf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768 (%s=1)",
-							keyExchangeGroupName(state.CurveID), envExpectHybridKEX)
-					}
+				// A second TLS connection could be a try with other groups.
+				if n := len(handshakes); n != 1 {
+					t.Fatalf("the client made %d TLS connections for one connect and ping, want 1", n)
+				}
+				state := handshakes[0]
+				require.Equal(t, uint16(tls.VersionTLS13), state.Version,
+					"TLS version is %s, want TLSv1.3", tlsVersionName(state.Version))
+				require.NotZero(t, state.CurveID, "the TLS 1.3 handshake has no key exchange group")
+				group := keyExchangeGroupName(state.CurveID)
+				switch {
+				case strict && !slices.Contains(hybridKeyExchanges, state.CurveID):
+					t.Fatalf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768 (%s=1)",
+						group, envExpectHybridKEX)
+				case !slices.Contains(defaultModeKeyExchanges, state.CurveID):
+					t.Fatalf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768, or X25519 or CurveP384",
+						group)
 				}
 			})
 		}
@@ -198,15 +241,38 @@ func envFlag(t *testing.T, name string) bool {
 	return v
 }
 
+// describeConnectionError returns the text of an error of a connection for a
+// test failure. A server error gives only its code, and an HTTP error with no
+// server error only its status, because the message of the server can name
+// the user or the identity provider. Other errors, such as the errors of the
+// TLS handshake, give their message with the redactions of
+// redactConnectionError.
+func describeConnectionError(err error, host, user, password string) string {
+	var exception *clickhouse.Exception
+	if errors.As(err, &exception) {
+		if exception.CodeName != "" {
+			return fmt.Sprintf("server error code %d (%s)", exception.Code, exception.CodeName)
+		}
+		return fmt.Sprintf("server error code %d", exception.Code)
+	}
+	var httpErr *clickhouse.HTTPError
+	if errors.As(err, &httpErr) {
+		return fmt.Sprintf("HTTP status %d", httpErr.StatusCode)
+	}
+	return redactConnectionError(err.Error(), host, user, password)
+}
+
 // redactConnectionError removes the host, the user, the password, the names
 // of ClickHouse Cloud hosts and the IP addresses of connections from the
-// message of an error. It removes the user only as a whole word, because the
+// message of an error. It removes the host in any letter case and with no
+// trailing dot. It removes the user only as a whole word, because the
 // built-in user default is also a part of words such as default_format.
 func redactConnectionError(msg, host, user, password string) string {
-	for _, s := range []string{host, password} {
-		if s != "" {
-			msg = strings.ReplaceAll(msg, s, "<redacted>")
-		}
+	if name := strings.TrimSuffix(host, "."); name != "" {
+		msg = regexp.MustCompile(`(?i)`+regexp.QuoteMeta(name)).ReplaceAllLiteralString(msg, "<redacted>")
+	}
+	if password != "" {
+		msg = strings.ReplaceAll(msg, password, "<redacted>")
 	}
 	if user != "" {
 		word := regexp.MustCompile(`(^|[^0-9A-Za-z_])` + regexp.QuoteMeta(user) + `($|[^0-9A-Za-z_])`)
@@ -351,6 +417,37 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			},
 		} {
 			require.Equal(t, tt.want, redactConnectionError(tt.msg, "abc123.us-east-2.aws.clickhouse.cloud", tt.user, "pw-secret"), tt.msg)
+		}
+		// A host that is not a ClickHouse Cloud name: any letter case, and no
+		// trailing dot.
+		for _, host := range []string{"DB.Example.com", "db.example.com."} {
+			require.Equal(t,
+				`lookup <redacted>: no such host; x509: certificate is valid for <redacted>, not <redacted>`,
+				redactConnectionError(`lookup db.example.com: no such host; x509: certificate is valid for DB.EXAMPLE.COM, not db.Example.com`, host, "", ""),
+				host)
+		}
+	})
+	t.Run("describeConnectionError", func(t *testing.T) {
+		exception := &clickhouse.Exception{Code: 516, CodeName: "AUTHENTICATION_FAILED", Message: "default: Authentication failed (pw-secret)"}
+		for _, tt := range []struct {
+			err  error
+			want string
+		}{
+			{exception, "server error code 516 (AUTHENTICATION_FAILED)"},
+			{&clickhouse.Exception{Code: 999999, Message: "default: failed"}, "server error code 999999"},
+			{fmt.Errorf("failed to query server hello info: %w", &clickhouse.HTTPError{StatusCode: 403, Err: exception}), "server error code 516 (AUTHENTICATION_FAILED)"},
+			{&clickhouse.HTTPError{StatusCode: 503, Err: errors.New("Service Unavailable: default at db.example.com")}, "HTTP status 503"},
+			{errors.New(`Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443": dial tcp 203.0.113.7:8443: i/o timeout`), `Post "https://<redacted>:8443": dial tcp <redacted>: i/o timeout`},
+		} {
+			require.Equal(t, tt.want, describeConnectionError(tt.err, "abc123.us-east-2.aws.clickhouse.cloud", "default", "pw-secret"))
+		}
+	})
+	t.Run("defaultModeKeyExchanges", func(t *testing.T) {
+		for _, id := range []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.X25519, tls.CurveP384} {
+			require.Contains(t, defaultModeKeyExchanges, id, id.String())
+		}
+		for _, id := range []tls.CurveID{tls.CurveP256, tls.CurveP521} {
+			require.NotContains(t, defaultModeKeyExchanges, id, id.String())
 		}
 	})
 	t.Run("hybridSupport", func(t *testing.T) {
