@@ -91,6 +91,12 @@ func execGODEBUG() (string, bool) {
 // starts in the first 500 ms after the ping.
 const lateConnectionWindow = 500 * time.Millisecond
 
+// connectTimeLimit is the time limit of each connect and ping of
+// TestTLSKeyExchange, as a context deadline. The limit is absolute: a timeout
+// of the client can be an idle timeout, which a server that sends its answer
+// slowly does not reach.
+const connectTimeLimit = time.Minute
+
 // unknownGoRelease is the support of a Go release that goHybridSupport does
 // not describe, for example a development build. The test fails with it.
 const unknownGoRelease = "no:unknown_go_release"
@@ -293,17 +299,19 @@ func TestTLSKeyExchange(t *testing.T) {
 					}
 					reject.settings = tlsSettings(opts.TLS)
 					reject.options = optionSettings(opts)
-					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					ctx, cancel := context.WithTimeout(context.Background(), connectTimeLimit)
 					if useHTTP {
 						ctx = httptrace.WithClientTrace(ctx, reject.connections.clientTrace())
 					}
 					err := entryPoint.ping(ctx, t, opts)
+					end := time.Now()
+					deadline, _ := ctx.Deadline()
 					cancel()
 					switch {
 					case err == nil:
 						t.Errorf("the client connected, although the %s of the TLS configuration returned an error", callback)
 					case !errors.Is(err, errRejected):
-						t.Errorf("with a %s that returns an error, the connect failed with another error: %s", callback, describe(err))
+						t.Errorf("with a %s that returns an error, the connect failed with another error: %s", callback, describePingError(err, deadline, end, describe))
 					}
 				}
 
@@ -324,8 +332,9 @@ func TestTLSKeyExchange(t *testing.T) {
 				// client to connect again has the same deadline. Such a try fails
 				// the test when it completes a TLS handshake, and over HTTPS also
 				// when it connects but does not complete the TLS handshake.
-				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				ctx, cancel := context.WithTimeout(context.Background(), connectTimeLimit)
 				defer cancel()
+				deadline, _ := ctx.Deadline()
 				// VerifyConnection does not see a try that ends before the
 				// certificate, such as a plain TCP connection, or a TLS handshake
 				// that the server stops after the ClientHello. Over HTTPS, a trace
@@ -340,6 +349,7 @@ func TestTLSKeyExchange(t *testing.T) {
 				}
 
 				pingErr := entryPoint.ping(ctx, t, opts)
+				pingEnd := time.Now()
 				time.Sleep(lateConnectionWindow)
 				for _, reject := range rejected {
 					if n := reject.calls.Load(); n != 1 {
@@ -370,7 +380,7 @@ func TestTLSKeyExchange(t *testing.T) {
 					)
 				}
 				if pingErr != nil {
-					t.Fatalf("ping: %s", describe(pingErr))
+					t.Fatalf("ping: %s", describePingError(pingErr, deadline, pingEnd, describe))
 				}
 				// A second TLS connection could be a try with other groups.
 				if n := len(handshakes); n != 1 {
@@ -844,6 +854,18 @@ func describeConnectionError(err error, host, user, password string) string {
 	return redactConnectionError(err.Error(), host, user, password)
 }
 
+// describePingError returns the text of the error of a connect and ping that
+// ended at end, with the text of describe. When end is not before deadline,
+// the end of the time limit of the test, the text says first that the limit
+// ended the connect and ping: the client can give such an end the same error
+// as one of its own timeouts, such as an i/o timeout.
+func describePingError(err error, deadline, end time.Time, describe func(error) string) string {
+	if end.Before(deadline) {
+		return describe(err)
+	}
+	return fmt.Sprintf("the time limit of the test (%s) ended it: %s", connectTimeLimit, describe(err))
+}
+
 // redactConnectionError removes the host, the user, the password, every text
 // in double quotes, URLs, the names of ClickHouse Cloud hosts, IP addresses and
 // every other word with a dot from the message of an error. It removes the host in any letter case
@@ -978,6 +1000,8 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			{"abc123.europe-west4.gcp.clickhouse.cloud", "gcp/europe-west4"},
 			{"ABC123.EastUS2.Azure.ClickHouse.Cloud.", "azure/eastus2"},
 			{"abc123.us-east-2.vpce.aws.clickhouse.cloud", "unknown"},
+			{"abc123.europe-west4.p.gcp.clickhouse.cloud", "unknown"},
+			{"abc123.eastus2.privatelink.azure.clickhouse.cloud", "unknown"},
 			{"abc123.clickhouse.cloud", "unknown"},
 			{"abc123..aws.clickhouse.cloud", "unknown"},
 			{"abc123.us-east-2.aws.clickhouse.cloud.example.com", "unknown"},
@@ -1100,6 +1124,30 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			{errors.New(`Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443": dial tcp 203.0.113.7:8443: i/o timeout`), `Post "<redacted>": dial tcp <redacted>: i/o timeout`},
 		} {
 			require.Equal(t, tt.want, describeConnectionError(tt.err, "abc123.us-east-2.aws.clickhouse.cloud", "default", "pw-secret"))
+		}
+	})
+	t.Run("describePingError", func(t *testing.T) {
+		describe := func(err error) string {
+			return describeConnectionError(err, "abc123.us-east-2.aws.clickhouse.cloud", "default", "pw-secret")
+		}
+		deadline := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+		for _, tt := range []struct {
+			err  error
+			end  time.Time
+			want string
+		}{
+			// An error just before the limit keeps its own text.
+			{errors.New("read tcp 10.1.2.3:51234->203.0.113.7:9440: read: connection reset by peer"), deadline.Add(-time.Millisecond),
+				"read tcp <redacted>-><redacted>: read: connection reset by peer"},
+			// The native protocol sets the deadline of the context on the socket.
+			{errors.New("ping: failed to read packet from 203.0.113.7:9440 (conn_id=1, age=1m0s): read tcp 10.1.2.3:51234->203.0.113.7:9440: i/o timeout"), deadline,
+				"the time limit of the test (1m0s) ended it: ping: failed to read packet from <redacted> (conn_id=1, age=1m0s): read tcp <redacted>-><redacted>: i/o timeout"},
+			{fmt.Errorf(`Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443": %w`, context.DeadlineExceeded), deadline.Add(2 * time.Second),
+				`the time limit of the test (1m0s) ended it: Post "<redacted>": context deadline exceeded`},
+			{&clickhouse.Exception{Code: 159, Message: "default: Timeout exceeded (pw-secret)"}, deadline.Add(time.Millisecond),
+				"the time limit of the test (1m0s) ended it: server error code 159"},
+		} {
+			require.Equal(t, tt.want, describePingError(tt.err, deadline, tt.end, describe))
 		}
 	})
 	t.Run("expectedHybridSupport", func(t *testing.T) {
