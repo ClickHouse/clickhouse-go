@@ -105,7 +105,7 @@ jobs:
             exit 1
           fi
           failed=0
-          records=$( (grep -aoF -- 'PQ-TLS ' "$log" || true) | wc -l)
+          records=$( (grep -aoF -- 'PQ-TLS' "$log" || true) | wc -l)
           if [ "$records" -ne 6 ]; then
             echo "::error::TestTLSKeyExchange logged $records PQ-TLS records; want 6"
             failed=1
