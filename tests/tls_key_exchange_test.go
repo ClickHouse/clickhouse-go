@@ -438,15 +438,18 @@ func redactConnectionError(msg, host, user, password string) string {
 // defaults of the build (from go.mod and //go:debug lines), then the GODEBUG
 // environment variable, whose settings win.
 func godebugSettings() string {
-	settings := os.Getenv("GODEBUG")
+	var settings []string
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range info.Settings {
 			if s.Key == "DefaultGODEBUG" && s.Value != "" {
-				settings = s.Value + "," + settings
+				settings = append(settings, s.Value)
 			}
 		}
 	}
-	return settings
+	if s := os.Getenv("GODEBUG"); s != "" {
+		settings = append(settings, s)
+	}
+	return strings.Join(settings, ",")
 }
 
 // tlsVersionName returns the name of a TLS version in the form TLSv1.3.
