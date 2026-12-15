@@ -60,6 +60,11 @@ var goHybridSupport = []struct {
 	{"go1.24", "yes"},
 }
 
+// lateConnectionWindow is the time that the test waits after the ping before
+// it counts the connections, so that it also sees a connection that the client
+// starts in the background after the ping.
+const lateConnectionWindow = 500 * time.Millisecond
+
 // unknownGoRelease is the support of a Go release that goHybridSupport does
 // not describe, for example a development build. The test fails with it.
 const unknownGoRelease = "no:unknown_go_release"
@@ -242,6 +247,7 @@ func TestTLSKeyExchange(t *testing.T) {
 				}
 
 				pingErr := entryPoint.ping(ctx, t, opts)
+				time.Sleep(lateConnectionWindow)
 
 				// Log the handshakes also when the ping fails after them.
 				mu.Lock()
