@@ -13,6 +13,7 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"sort"
 	"strconv"
@@ -32,13 +33,14 @@ const (
 	// settings case and protocol.
 	iterations = 10
 	// connectRepeats is the number of new connections for the connect times.
-	connectRepeats = 5
+	connectRepeats = 10
 	// selectOneRepeats is the number of `SELECT 1` queries on one connection.
 	selectOneRepeats = 20
 	queryTimeout     = time.Minute
-	// cycleBudget limits the time of all cycles. With it, the run ends well before the
-	// `go test -timeout` of the workflow, so that the cleanup runs and the report is logged
-	// also when the queries are slow.
+	// runBudget limits the time of all measured queries, and cycleBudget the time of the
+	// cycles. With them, the run ends well before the `go test -timeout` of the workflow, so
+	// that the cleanup runs and the report is logged also when the queries are slow.
+	runBudget   = 20 * time.Minute
 	cycleBudget = 12 * time.Minute
 	// maxFailedInARow stops the cycles after this number of failed cycles in a row.
 	maxFailedInARow = 3
@@ -47,6 +49,16 @@ const (
 	earlierJobStart = "2026-12-15 13:58:31"
 	earlierJobEnd   = "2026-12-15 14:17:27"
 )
+
+// errBudget is the error of a query that does not start, because the run budget is used up.
+var errBudget = errors.New("the run budget is used up")
+
+// runDeadline is the end of the run budget. TestCloudProbe sets it.
+var runDeadline time.Time
+
+func overBudget() bool {
+	return !runDeadline.IsZero() && time.Now().After(runDeadline)
+}
 
 type target struct {
 	host        string
@@ -89,8 +101,15 @@ func loadTarget(t *testing.T) target {
 	return tg
 }
 
-// redact removes the host name and the password from a text before it goes to the log.
-func (tg target) redact(s string) string {
+// describe gives an error text that can go to the public log. For a server exception it
+// gives only the code and the name: the message can name the internal hosts of the replicas.
+// For other errors it removes the host name and the password.
+func (tg target) describe(err error) string {
+	var ex *clickhouse.Exception
+	if errors.As(err, &ex) {
+		return fmt.Sprintf("server exception, code %d (%s)", ex.Code, ex.Name)
+	}
+	s := err.Error()
 	if tg.host != "" {
 		s = strings.ReplaceAll(s, tg.host, "<host>")
 	}
@@ -102,12 +121,12 @@ func (tg target) redact(s string) string {
 
 func (tg target) errorf(t *testing.T, format string, err error) {
 	t.Helper()
-	t.Errorf(format, tg.redact(err.Error()))
+	t.Errorf(format, tg.describe(err))
 }
 
 func (tg target) fatalf(t *testing.T, format string, err error) {
 	t.Helper()
-	t.Fatalf(format, tg.redact(err.Error()))
+	t.Fatalf(format, tg.describe(err))
 }
 
 func (tg target) port(protocol clickhouse.Protocol) int {
@@ -126,7 +145,7 @@ func (tg target) open(t *testing.T, protocol clickhouse.Protocol, database strin
 	}
 	t.Cleanup(func() {
 		if err := conn.Close(); err != nil {
-			t.Logf("close a connection: %s", tg.redact(err.Error()))
+			t.Logf("close a connection: %s", tg.describe(err))
 		}
 	})
 	return conn
@@ -178,6 +197,8 @@ func jobSettings() clickhouse.Settings {
 	}
 }
 
+const jobCase = "job settings"
+
 type settingsCase struct {
 	name     string
 	settings clickhouse.Settings
@@ -192,7 +213,7 @@ func settingsCases() []settingsCase {
 		return s
 	}
 	return []settingsCase{
-		{name: "job settings", settings: jobSettings()},
+		{name: jobCase, settings: jobSettings()},
 		{name: "insert_quorum=1", settings: with(clickhouse.Settings{"insert_quorum": 1})},
 		{name: "select_sequential_consistency=0", settings: with(clickhouse.Settings{"select_sequential_consistency": 0})},
 		{name: "database_replicated_enforce_synchronous_settings=0", settings: with(clickhouse.Settings{"database_replicated_enforce_synchronous_settings": 0})},
@@ -205,6 +226,36 @@ func settingsCases() []settingsCase {
 	}
 }
 
+// checkSettings reads the settings of a settings case on its connection, so that the report
+// does not give a case a name that its connection does not have.
+func checkSettings(conn driver.Conn, settings clickhouse.Settings) error {
+	names := make([]string, 0, len(settings))
+	for name := range settings {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	exprs := make([]string, len(names))
+	for i, name := range names {
+		exprs[i] = fmt.Sprintf("toUInt64(getSetting('%s'))", name)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	got := make([]uint64, len(names))
+	dest := make([]any, len(names))
+	for i := range got {
+		dest[i] = &got[i]
+	}
+	if err := conn.QueryRow(ctx, "SELECT "+strings.Join(exprs, ", ")).Scan(dest...); err != nil {
+		return fmt.Errorf("read the settings: %w", err)
+	}
+	for i, name := range names {
+		if want := fmt.Sprint(settings[name]); strconv.FormatUint(got[i], 10) != want {
+			return fmt.Errorf("%s is %d on the connection, want %s", name, got[i], want)
+		}
+	}
+	return nil
+}
+
 var protocols = []clickhouse.Protocol{clickhouse.Native, clickhouse.HTTP}
 
 type sample struct {
@@ -213,6 +264,15 @@ type sample struct {
 	kind     string
 	queryID  string
 	client   time.Duration
+}
+
+// logEntries is the number of query_log entries of a sample: an HTTP batch sends DESCRIBE
+// TABLE and INSERT with the same query_id.
+func (s sample) logEntries() uint64 {
+	if s.protocol == clickhouse.HTTP && s.kind == "INSERT" {
+		return 2
+	}
+	return 1
 }
 
 // recorder gives each query its own query_id and records the client time of the queries
@@ -224,6 +284,9 @@ type recorder struct {
 }
 
 func (r *recorder) timed(group string, protocol clickhouse.Protocol, kind string, fn func(ctx context.Context) error) error {
+	if overBudget() {
+		return errBudget
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 	defer cancel()
 	if r == nil {
@@ -254,7 +317,7 @@ func cycle(r *recorder, group string, protocol clickhouse.Protocol, conn driver.
 			return
 		}
 		if dropErr := exec(conn, "DROP TABLE IF EXISTS "+table); dropErr != nil {
-			err = fmt.Errorf("%w; drop table after the error: %v", err, dropErr)
+			err = errors.Join(err, fmt.Errorf("drop table after the error: %w", dropErr))
 		}
 	}()
 	if err := r.timed(group, protocol, "INSERT", func(ctx context.Context) error {
@@ -290,6 +353,7 @@ func cycle(r *recorder, group string, protocol clickhouse.Protocol, conn driver.
 }
 
 type serverTime struct {
+	entries      uint64
 	durationMS   float64
 	keeperOps    float64
 	keeperWaitMS float64
@@ -297,10 +361,10 @@ type serverTime struct {
 }
 
 // serverTimes reads the server time of the queries of r from system.query_log. It flushes
-// the logs and waits until the log has all the recorded queries, or until it stops waiting.
-// An HTTP batch sends DESCRIBE TABLE and INSERT with the same query_id, so the server time
-// of a query_id is the sum of its queries. The time comes from the microsecond columns,
-// because query_duration_ms has whole milliseconds only.
+// the logs and waits until the log has all the entries of the recorded queries, or until
+// it stops waiting. An HTTP batch sends DESCRIBE TABLE and INSERT with the same query_id, so
+// the server time of a query_id is the sum of its entries. The time comes from the
+// microsecond columns, because query_duration_ms has whole milliseconds only.
 func serverTimes(t *testing.T, tg target, conn driver.Conn, r *recorder) map[string]serverTime {
 	t.Helper()
 	flush, source := "SYSTEM FLUSH LOGS", "system.query_log"
@@ -310,6 +374,7 @@ func serverTimes(t *testing.T, tg target, conn driver.Conn, r *recorder) map[str
 	query := fmt.Sprintf(`
 		SELECT
 			query_id,
+			count(),
 			toFloat64(sum(dateDiff('microsecond', query_start_time_microseconds, event_time_microseconds))) / 1000,
 			toFloat64(sum(ProfileEvents['ZooKeeperTransactions'])),
 			toFloat64(sum(ProfileEvents['ZooKeeperWaitMicroseconds'])) / 1000,
@@ -320,40 +385,51 @@ func serverTimes(t *testing.T, tg target, conn driver.Conn, r *recorder) map[str
 		  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
 		  AND is_initial_query
 		GROUP BY query_id`, source)
-	times := map[string]serverTime{}
+	var times map[string]serverTime
 	foundAll := func() bool {
 		for _, s := range r.samples {
-			if _, ok := times[s.queryID]; !ok {
+			if times[s.queryID].entries < s.logEntries() {
 				return false
 			}
 		}
 		return true
 	}
+	flushFailed := false
 	for deadline := time.Now().Add(2 * time.Minute); ; {
-		err := func() error {
+		// A failed flush is not the end: the server flushes its logs by itself, within
+		// some seconds.
+		if !flushFailed {
 			if err := exec(conn, flush); err != nil {
-				return fmt.Errorf("flush logs: %w", err)
+				flushFailed = true
+				t.Logf("flush the logs: %s (the probe waits for the server to flush them)", tg.describe(err))
 			}
+		}
+		err := func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 			defer cancel()
 			rows, err := conn.Query(ctx, query, r.prefix+"-")
 			if err != nil {
-				return fmt.Errorf("read the query log: %w", err)
+				return err
 			}
+			read := map[string]serverTime{}
 			for rows.Next() {
 				var (
 					id string
 					st serverTime
 				)
-				if err := rows.Scan(&id, &st.durationMS, &st.keeperOps, &st.keeperWaitMS, &st.replica); err != nil {
-					return errors.Join(fmt.Errorf("scan the query log: %w", err), rows.Close())
+				if err := rows.Scan(&id, &st.entries, &st.durationMS, &st.keeperOps, &st.keeperWaitMS, &st.replica); err != nil {
+					return errors.Join(err, rows.Close())
 				}
-				times[id] = st
+				read[id] = st
 			}
-			return errors.Join(rows.Err(), rows.Close())
+			if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+				return err
+			}
+			times = read
+			return nil
 		}()
 		if err != nil {
-			tg.errorf(t, "server times: %s", err)
+			tg.errorf(t, "read the query log: %s", err)
 			return times
 		}
 		if foundAll() || time.Now().After(deadline) {
@@ -374,14 +450,8 @@ func quantile(values []float64, q float64) float64 {
 	}
 	s := append([]float64(nil), values...)
 	sort.Float64s(s)
-	i := int(q*float64(len(s))+0.5) - 1
-	if i < 0 {
-		i = 0
-	}
-	if i >= len(s) {
-		i = len(s) - 1
-	}
-	return s[i]
+	i := int(math.Ceil(q*float64(len(s)))) - 1
+	return s[max(0, min(i, len(s)-1))]
 }
 
 func fmtMS(v float64) string {
@@ -402,6 +472,8 @@ type stats struct {
 	missing                                         int
 }
 
+// collect groups the samples. A sample whose query_log entries are not all there counts as
+// missing.
 func collect(samples []sample, times map[string]serverTime) map[key]*stats {
 	out := map[key]*stats{}
 	for _, s := range samples {
@@ -413,7 +485,7 @@ func collect(samples []sample, times map[string]serverTime) map[key]*stats {
 		}
 		st.client = append(st.client, ms(s.client))
 		srv, ok := times[s.queryID]
-		if !ok {
+		if !ok || srv.entries < s.logEntries() {
 			st.missing++
 			continue
 		}
@@ -425,24 +497,38 @@ func collect(samples []sample, times map[string]serverTime) map[key]*stats {
 	return out
 }
 
-// replicaCount gives the number of replicas that ran the recorded queries of each settings
-// case and protocol.
-func replicaCount(samples []sample, times map[string]serverTime) map[key]int {
-	seen := map[key]map[string]bool{}
+// replicaUse gives, for each settings case and protocol, the replicas that ran its queries
+// and the number of queries of each. A replica gets a number (r1, r2, ...) in place of its
+// name, which must not go to the public log.
+func replicaUse(samples []sample, times map[string]serverTime) map[key]string {
+	index := map[string]int{}
+	counts := map[key]map[int]int{}
 	for _, s := range samples {
 		srv, ok := times[s.queryID]
 		if !ok {
 			continue
 		}
-		k := key{group: s.group, protocol: s.protocol}
-		if seen[k] == nil {
-			seen[k] = map[string]bool{}
+		if _, ok := index[srv.replica]; !ok {
+			index[srv.replica] = len(index) + 1
 		}
-		seen[k][srv.replica] = true
+		k := key{group: s.group, protocol: s.protocol}
+		if counts[k] == nil {
+			counts[k] = map[int]int{}
+		}
+		counts[k][index[srv.replica]]++
 	}
-	out := map[key]int{}
-	for k, m := range seen {
-		out[k] = len(m)
+	out := map[key]string{}
+	for k, m := range counts {
+		replicas := make([]int, 0, len(m))
+		for r := range m {
+			replicas = append(replicas, r)
+		}
+		sort.Ints(replicas)
+		parts := make([]string, len(replicas))
+		for i, r := range replicas {
+			parts[i] = fmt.Sprintf("r%d: %d", r, m[r])
+		}
+		out[k] = strings.Join(parts, ", ")
 	}
 	return out
 }
@@ -453,12 +539,13 @@ type connectTimes struct {
 
 // measureConnect measures a DNS lookup, a TCP connect to the address that it found and a TLS
 // handshake alone. Then it measures a new driver connection up to its first ping (DNS, TCP,
-// TLS, hello and ping, as in each test), then a ping on that open connection.
+// TLS, hello and ping, as in each test), then a ping on that open connection. It stops at
+// the first error.
 func measureConnect(t *testing.T, tg target, protocol clickhouse.Protocol) connectTimes {
 	t.Helper()
 	var ct connectTimes
 	port := strconv.Itoa(tg.port(protocol))
-	for i := 0; i < connectRepeats; i++ {
+	for i := 0; i < connectRepeats && !overBudget(); i++ {
 		err := func() error {
 			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
 			defer cancel()
@@ -486,20 +573,15 @@ func measureConnect(t *testing.T, tg target, protocol clickhouse.Protocol) conne
 				}
 				ct.tlsHandshake = append(ct.tlsHandshake, ms(time.Since(start)))
 			}
-			return c.Close()
-		}()
-		if err != nil {
-			tg.errorf(t, "connect: %s", err)
-		}
+			if err := c.Close(); err != nil {
+				return err
+			}
 
-		err = func() error {
 			conn, err := tg.openConn(protocol, "default", clickhouse.Settings{"async_insert": 0})
 			if err != nil {
 				return fmt.Errorf("open a connection: %w", err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
-			defer cancel()
-			start := time.Now()
+			start = time.Now()
 			if err := conn.Ping(ctx); err != nil {
 				return errors.Join(fmt.Errorf("first ping: %w", err), conn.Close())
 			}
@@ -512,7 +594,8 @@ func measureConnect(t *testing.T, tg target, protocol clickhouse.Protocol) conne
 			return conn.Close()
 		}()
 		if err != nil {
-			tg.errorf(t, "connection: %s", err)
+			tg.errorf(t, "connect: %s", err)
+			break
 		}
 	}
 	return ct
@@ -522,10 +605,20 @@ func TestCloudProbe(t *testing.T) {
 	if clickhouse_tests.GetEnv("CLICKHOUSE_USE_DOCKER", "true") != "false" {
 		t.Skip("the probe runs only against an external server (CLICKHOUSE_USE_DOCKER=false)")
 	}
+	runDeadline = time.Now().Add(runBudget)
+	t.Cleanup(func() { runDeadline = time.Time{} })
 	tg := loadTarget(t)
 	runID := uuid.NewString()[:8]
 	rec := &recorder{prefix: "cloudprobe-" + runID}
+
+	// The report is logged also when the test stops early.
 	var report strings.Builder
+	logged := false
+	t.Cleanup(func() {
+		if !logged {
+			t.Log("\nThe probe stopped early. The report so far:\n" + report.String())
+		}
+	})
 
 	admin := tg.open(t, clickhouse.Native, "default", clickhouse.Settings{"async_insert": 0})
 	{
@@ -561,13 +654,10 @@ func TestCloudProbe(t *testing.T) {
 		conn := tg.open(t, protocol, "default", clickhouse.Settings{"async_insert": 0})
 		// clickhouse.Open does not connect: the ping opens the connection before the
 		// measured queries.
-		{
-			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
-			err := conn.Ping(ctx)
-			cancel()
-			if err != nil {
-				tg.errorf(t, "ping before SELECT 1: %s", err)
-			}
+		var notRecorded *recorder
+		if err := notRecorded.timed("", protocol, "ping", func(ctx context.Context) error { return conn.Ping(ctx) }); err != nil {
+			tg.errorf(t, "ping before SELECT 1: %s", err)
+			continue
 		}
 		for i := 0; i < selectOneRepeats; i++ {
 			if err := rec.timed("round trip", protocol, "SELECT 1", func(ctx context.Context) error {
@@ -575,6 +665,7 @@ func TestCloudProbe(t *testing.T) {
 				return conn.QueryRow(ctx, "SELECT 1").Scan(&one)
 			}); err != nil {
 				tg.errorf(t, "SELECT 1: %s", err)
+				break
 			}
 		}
 	}
@@ -616,6 +707,9 @@ func TestCloudProbe(t *testing.T) {
 		for _, protocol := range protocols {
 			conn := tg.open(t, protocol, databases[c], sc.settings)
 			conns[key{group: sc.name, protocol: protocol}] = conn
+			if err := checkSettings(conn, sc.settings); err != nil {
+				t.Fatalf("settings case %q, %s: %s", sc.name, protocol, tg.describe(err))
+			}
 			// Warm-up cycle, not recorded.
 			if _, err := cycle(nil, sc.name, protocol, conn, fmt.Sprintf("warmup_%s", protocol)); err != nil {
 				tg.errorf(t, "warm-up: %s", err)
@@ -625,13 +719,13 @@ func TestCloudProbe(t *testing.T) {
 
 	wrongRows := map[key]int{}
 	errorCount := map[key]int{}
-	deadline := time.Now().Add(cycleBudget)
+	cycleDeadline := time.Now().Add(cycleBudget)
 	failedInARow := 0
 	done := 0
 	stopped := ""
 cycles:
 	for i := 0; i < iterations; i++ {
-		if time.Now().After(deadline) {
+		if time.Now().After(cycleDeadline) {
 			stopped = fmt.Sprintf("the cycles took more than %s", cycleBudget)
 			break
 		}
@@ -640,10 +734,14 @@ cycles:
 				k := key{group: sc.name, protocol: protocol}
 				table := fmt.Sprintf("probe_%s_%d", protocol, i)
 				rows, err := cycle(rec, sc.name, protocol, conns[k], table)
+				if errors.Is(err, errBudget) {
+					stopped = fmt.Sprintf("the run took more than %s", runBudget)
+					break cycles
+				}
 				if err != nil {
 					errorCount[k]++
 					failedInARow++
-					t.Logf("%s, %s, iteration %d: %s", sc.name, protocol, i, tg.redact(err.Error()))
+					t.Logf("%s, %s, iteration %d: %s", sc.name, protocol, i, tg.describe(err))
 					if failedInARow >= maxFailedInARow {
 						stopped = fmt.Sprintf("%d cycles in a row failed", failedInARow)
 						break cycles
@@ -664,27 +762,29 @@ cycles:
 
 	times := serverTimes(t, tg, admin, rec)
 	all := collect(rec.samples, times)
-	replicas := replicaCount(rec.samples, times)
+	replicas := replicaUse(rec.samples, times)
 	missing := 0
 	for _, st := range all {
 		missing += st.missing
 	}
-	fmt.Fprintf(&report, "\nQueries: %d recorded, %d found in system.query_log.\n", len(rec.samples), len(rec.samples)-missing)
+	fmt.Fprintf(&report, "\nQueries: %d recorded, %d with all their entries in system.query_log.\n", len(rec.samples), len(rec.samples)-missing)
 
 	report.WriteString("\n### `SELECT 1` on one connection (ms, p50 / p90)\n\n")
-	report.WriteString("| protocol | client | server | client - server |\n|---|---|---|---|\n")
+	report.WriteString("| protocol | client | server | client - server | replicas (queries) |\n|---|---|---|---|---|\n")
 	for _, protocol := range protocols {
 		if st := all[key{group: "round trip", protocol: protocol, kind: "SELECT 1"}]; st != nil {
-			fmt.Fprintf(&report, "| %s | %s / %s | %s / %s | %s / %s |\n", protocol,
+			fmt.Fprintf(&report, "| %s | %s / %s | %s / %s | %s / %s | %s |\n", protocol,
 				fmtMS(quantile(st.client, 0.5)), fmtMS(quantile(st.client, 0.9)),
 				fmtMS(quantile(st.server, 0.5)), fmtMS(quantile(st.server, 0.9)),
-				fmtMS(quantile(st.overhead, 0.5)), fmtMS(quantile(st.overhead, 0.9)))
+				fmtMS(quantile(st.overhead, 0.5)), fmtMS(quantile(st.overhead, 0.9)),
+				replicas[key{group: "round trip", protocol: protocol}])
 		}
 	}
 
 	kinds := []string{"CREATE TABLE", "INSERT", "SELECT", "DROP TABLE"}
 	report.WriteString("\n### Each query of a cycle (ms, p50 / p90)\n\n")
-	report.WriteString("An HTTP INSERT is 2 requests (DESCRIBE TABLE, then INSERT): its server time is the sum of both.\n\n")
+	report.WriteString("- An HTTP INSERT is 2 requests (DESCRIBE TABLE, then INSERT): its server time is the sum of both.\n")
+	report.WriteString("- A native INSERT starts at PrepareBatch and ends after Send: its server time includes the round trip that sends the row.\n\n")
 	report.WriteString("| settings | protocol | query | client | server | client - server | Keeper operations p50 | Keeper wait p50 (ms) |\n")
 	report.WriteString("|---|---|---|---|---|---|---|---|\n")
 	for _, sc := range cases {
@@ -704,7 +804,7 @@ cycles:
 	}
 
 	report.WriteString("\n### A whole cycle: sum of the p50 of its 4 queries (ms)\n\n")
-	report.WriteString("| settings | protocol | client | server | replicas that ran the queries | cycles that read no row or more than 1 row | failed cycles |\n")
+	report.WriteString("| settings | protocol | client | server | replicas (queries) | cycles that read no row or more than 1 row | failed cycles |\n")
 	report.WriteString("|---|---|---|---|---|---|---|\n")
 	for _, sc := range cases {
 		for _, protocol := range protocols {
@@ -723,13 +823,14 @@ cycles:
 				}
 			}
 			k := key{group: sc.name, protocol: protocol}
-			fmt.Fprintf(&report, "| %s | %s | %s | %s | %d | %d | %d |\n", sc.name, protocol, fmtMS(client), fmtMS(server), replicas[k], wrongRows[k], errorCount[k])
+			fmt.Fprintf(&report, "| %s | %s | %s | %s | %s | %d | %d |\n", sc.name, protocol, fmtMS(client), fmtMS(server), replicas[k], wrongRows[k], errorCount[k])
 		}
 	}
 
 	report.WriteString(earlierJobReport(t, tg, admin))
 
 	t.Log("\n" + report.String())
+	logged = true
 
 	failed := 0
 	for _, n := range errorCount {
@@ -738,10 +839,21 @@ cycles:
 	if failed > 0 {
 		t.Errorf("%d cycles failed (see the log)", failed)
 	}
+	// The test helpers depend on this: with their settings, a SELECT reads the row that the
+	// INSERT before it wrote.
+	for _, protocol := range protocols {
+		if n := wrongRows[key{group: jobCase, protocol: protocol}]; n > 0 {
+			t.Errorf("%s, %s: %d cycles did not read the inserted row", jobCase, protocol, n)
+		}
+	}
+	if stopped != "" {
+		t.Errorf("the cycles stopped early: %s", stopped)
+	}
 }
 
 // earlierJobReport reads the server time of the queries of an earlier `Tests cloud` job from
-// system.query_log, by query kind and by test package.
+// system.query_log, by query kind and by test package. It counts only the queries in the test
+// databases of clickhouse-go (clickhouse-go-<test set>-...).
 func earlierJobReport(t *testing.T, tg target, conn driver.Conn) string {
 	t.Helper()
 	var report strings.Builder
@@ -754,13 +866,18 @@ func earlierJobReport(t *testing.T, tg target, conn driver.Conn) string {
 		  AND event_time BETWEEN toDateTime('%s', 'UTC') AND toDateTime('%s', 'UTC')
 		  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
 		  AND is_initial_query
+		  AND startsWith(current_database, 'clickhouse-go-')
 		  AND (client_name ILIKE '%%clickhouse-go%%' OR http_user_agent ILIKE '%%clickhouse-go%%')`,
 		earlierJobStart[:10], earlierJobStart, earlierJobEnd)
 	queries := []struct{ title, groupBy string }{
 		{
 			title: "by query kind",
-			groupBy: `multiIf(trimLeft(query) ILIKE 'CREATE TABLE%', 'CREATE TABLE', trimLeft(query) ILIKE 'DROP TABLE%', 'DROP TABLE',
-				trimLeft(query) ILIKE 'INSERT%', 'INSERT', trimLeft(query) ILIKE 'SELECT%', 'SELECT', query_kind)`,
+			groupBy: `multiIf(
+				match(query, '(?i)^\\s*CREATE\\s+TABLE'), 'CREATE TABLE',
+				match(query, '(?i)^\\s*DROP\\s+TABLE'), 'DROP TABLE',
+				match(query, '(?i)^\\s*INSERT'), 'INSERT',
+				match(query, '(?i)^\\s*SELECT'), 'SELECT',
+				toString(query_kind))`,
 		},
 		{
 			title:   "by test package (test database)",
@@ -802,7 +919,7 @@ func earlierJobReport(t *testing.T, tg target, conn driver.Conn) string {
 			return errors.Join(rows.Err(), rows.Close())
 		}()
 		if err != nil {
-			t.Logf("earlier job, %s: %s", q.title, tg.redact(err.Error()))
+			t.Logf("earlier job, %s: %s", q.title, tg.describe(err))
 			fmt.Fprintf(&report, "(the query failed: see the log)\n")
 		}
 	}
