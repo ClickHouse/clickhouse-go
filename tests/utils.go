@@ -61,42 +61,50 @@ type ClickHouseTestEnvironment struct {
 }
 
 func (env *ClickHouseTestEnvironment) setVersion() error {
-	addr, tlsConfig, err := env.versionAddr()
+	req, err := env.versionRequestSettings()
 	if err != nil {
 		return err
 	}
-	return env.readVersion(addr, tlsConfig)
+	return env.readVersion(req)
 }
 
-// versionAddr returns the address that the version request connects to, and its TLS
-// configuration (nil for no TLS).
-func (env *ClickHouseTestEnvironment) versionAddr() (string, *tls.Config, error) {
+// versionRequest holds the connection settings of a server version request.
+type versionRequest struct {
+	addr      string
+	tlsConfig *tls.Config // nil for no TLS
+	timeout   time.Duration
+}
+
+func (env *ClickHouseTestEnvironment) versionRequestSettings() (versionRequest, error) {
 	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	if err != nil {
-		return "", nil, err
+		return versionRequest{}, err
 	}
+	req := versionRequest{addr: fmt.Sprintf("%s:%d", env.Host, env.Port)}
 	if useSSL {
-		return fmt.Sprintf("%s:%d", env.Host, env.SslPort), &tls.Config{}, nil
+		req.addr = fmt.Sprintf("%s:%d", env.Host, env.SslPort)
+		req.tlsConfig = &tls.Config{}
 	}
-	return fmt.Sprintf("%s:%d", env.Host, env.Port), nil, nil
-}
-
-// readVersion sets env.Version to the version of the server at addr.
-func (env *ClickHouseTestEnvironment) readVersion(addr string, tlsConfig *tls.Config) error {
 	timeout, err := strconv.Atoi(GetEnv("CLICKHOUSE_DIAL_TIMEOUT", "10"))
 	if err != nil {
-		return err
+		return versionRequest{}, err
 	}
+	req.timeout = time.Duration(timeout) * time.Second
+	return req, nil
+}
+
+// readVersion sets env.Version to the version of the server of req.
+func (env *ClickHouseTestEnvironment) readVersion(req versionRequest) error {
 	conn, err := clickhouse.Open(&clickhouse.Options{
-		Addr:     []string{addr},
+		Addr:     []string{req.addr},
 		Settings: nil,
 		Auth: clickhouse.Auth{
 			Database: "default",
 			Username: env.Username,
 			Password: env.Password,
 		},
-		TLS:         tlsConfig,
-		DialTimeout: time.Duration(timeout) * time.Second,
+		TLS:         req.tlsConfig,
+		DialTimeout: req.timeout,
 	})
 	if err != nil {
 		return err
@@ -118,31 +126,45 @@ type externalServer struct {
 	password string
 }
 
+// externalVersion is the server version of one externalServer.
+type externalVersion struct {
+	mu      sync.Mutex
+	version proto.Version
+	read    bool
+}
+
 var (
 	externalVersionsMu sync.Mutex
-	externalVersions   = map[externalServer]proto.Version{}
+	externalVersions   = map[externalServer]*externalVersion{}
 )
 
 // setExternalVersion sets env.Version for an external server. It reads the version of each
 // server only once in the test process, so that each helper call does not open one more
 // connection. A failed request is not kept: it fails only the calling test.
 func (env *ClickHouseTestEnvironment) setExternalVersion() error {
-	addr, tlsConfig, err := env.versionAddr()
+	req, err := env.versionRequestSettings()
 	if err != nil {
 		return err
 	}
-	key := externalServer{addr: addr, tls: tlsConfig != nil, username: env.Username, password: env.Password}
-	// The lock is held during the request, so that concurrent calls make one request.
+	key := externalServer{addr: req.addr, tls: req.tlsConfig != nil, username: env.Username, password: env.Password}
 	externalVersionsMu.Lock()
-	defer externalVersionsMu.Unlock()
-	if v, ok := externalVersions[key]; ok {
-		env.Version = v
-		return nil
+	v, ok := externalVersions[key]
+	if !ok {
+		v = &externalVersion{}
+		externalVersions[key] = v
 	}
-	if err := env.readVersion(addr, tlsConfig); err != nil {
-		return err
+	externalVersionsMu.Unlock()
+	// The lock of the server is held during the request, so that concurrent calls for one
+	// server make one request, and a slow server does not delay the calls for other servers.
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.read {
+		if err := env.readVersion(req); err != nil {
+			return err
+		}
+		v.version, v.read = env.Version, true
 	}
-	externalVersions[key] = env.Version
+	env.Version = v.version
 	return nil
 }
 
