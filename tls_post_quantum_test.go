@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/fips140"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -293,21 +292,6 @@ func offeredGroups(t *testing.T, cert tls.Certificate, roots *x509.CertPool, cur
 func TestTLSClientHelloKeyShares(t *testing.T) {
 	const dialTimeout = 5 * time.Second
 	cert, roots := newTLSTestCertificate(t)
-	// FIPS 140-3 mode does not allow X25519, and GODEBUG settings can remove
-	// hybrid groups, so they change the key shares of some lists.
-	defaults := offeredGroups(t, cert, roots, nil, dialTimeout).Groups
-	skip := func(t *testing.T, curves []tls.CurveID) {
-		t.Helper()
-		for _, group := range curves {
-			if fips140.Enabled() && group == tls.X25519 {
-				t.Skip("FIPS 140-3 mode does not allow X25519")
-			}
-			hybrid := slices.Contains([]tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}, group)
-			if hybrid && !slices.Contains(defaults, group) {
-				t.Skipf("the client does not offer %v with the defaults", group)
-			}
-		}
-	}
 
 	// A crypto/tls client sends the same key shares for these lists in each Go
 	// release.
@@ -318,9 +302,16 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		{[]tls.CurveID{tls.X25519, tls.CurveP256}, []tls.CurveID{tls.X25519}},
 		{[]tls.CurveID{tls.X25519MLKEM768, tls.X25519}, []tls.CurveID{tls.X25519MLKEM768, tls.X25519}},
 		{[]tls.CurveID{tls.SecP256r1MLKEM768, tls.CurveP256}, []tls.CurveID{tls.SecP256r1MLKEM768, tls.CurveP256}},
+		// Hybrid groups only, as GODEBUG tlskex=pq allows.
+		{[]tls.CurveID{tls.X25519MLKEM768, tls.SecP384r1MLKEM1024}, []tls.CurveID{tls.X25519MLKEM768}},
 	} {
 		t.Run(fmt.Sprint(c.curves), func(t *testing.T) {
-			skip(t, c.curves)
+			// FIPS 140-3 mode and GODEBUG settings (tlsmlkem, tlssecpmlkem,
+			// tlskex) can remove groups. Then crypto/tls offers other groups
+			// than the list, or sends no ClientHello.
+			if offered := plainOfferedGroups(t, cert, roots, c.curves, dialTimeout); !slices.Equal(offered, c.curves) {
+				t.Skipf("crypto/tls offers %v, not %v", offered, c.curves)
+			}
 			record := plainClientHelloRecord(t, &tls.Config{ServerName: "127.0.0.1", CurvePreferences: c.curves})
 			shares, err := parseKeyShareGroups(record)
 			require.NoError(t, err)
@@ -362,14 +353,11 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		})
 	}
 
-	// The servers record the key shares, not the offered groups. crypto/tls
-	// offers the groups in an order of its own: [X25519, P256] is in that order.
-	// In FIPS 140-3 mode, the test checks only the set of the groups, and that
-	// the client sends one key share.
-	curves, shares := []tls.CurveID{tls.X25519, tls.CurveP256}, []tls.CurveID{tls.X25519}
-	if fips140.Enabled() {
-		curves, shares = []tls.CurveID{tls.CurveP256, tls.CurveP384}, nil
-	}
+	// The servers record the key shares, not the offered groups: with its
+	// defaults, a crypto/tls client offers more groups than it sends key shares
+	// for, also in FIPS 140-3 mode and with GODEBUG settings.
+	defaultShares, err := parseKeyShareGroups(plainClientHelloRecord(t, &tls.Config{ServerName: "127.0.0.1"}))
+	require.NoError(t, err)
 	for _, s := range []struct {
 		name  string
 		serve func(*testing.T, *tls.Config) (string, *tlsHandshakes)
@@ -384,21 +372,15 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 			})
 			dialer := &tls.Dialer{
 				NetDialer: &net.Dialer{Timeout: dialTimeout},
-				Config:    &tls.Config{RootCAs: roots, CurvePreferences: curves},
+				Config:    &tls.Config{RootCAs: roots},
 			}
 			conn, err := dialer.Dial("tcp", addr)
 			require.NoError(t, err)
 			require.NoError(t, conn.Close())
 			offered, _ := handshakes.get(t)
 			require.Len(t, offered, 1)
-			if shares == nil {
-				require.ElementsMatch(t, curves, offered[0].Groups)
-				require.Len(t, offered[0].KeyShares, 1)
-				require.Contains(t, curves, offered[0].KeyShares[0])
-				return
-			}
-			require.Equal(t, curves, offered[0].Groups)
-			require.Equal(t, shares, offered[0].KeyShares)
+			require.Greater(t, len(offered[0].Groups), len(defaultShares), "offered groups %v", offered[0].Groups)
+			require.Equal(t, defaultShares, offered[0].KeyShares)
 		})
 	}
 
@@ -413,7 +395,9 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, []tls.CurveID{tls.X25519, tls.CurveP256}, shares)
 
-		tls12 := plainClientHelloRecord(t, &tls.Config{ServerName: "127.0.0.1", MaxVersion: tls.VersionTLS12})
+		// The same ClientHello with supported_versions in place of key_share.
+		noKeyShare := clientHelloRecord(x25519)
+		noKeyShare[52], noKeyShare[53] = 0x00, 0x2b
 		for _, c := range []struct {
 			name string
 			data []byte
@@ -421,7 +405,7 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 			{"no data", nil},
 			{"record longer than the data", []byte{22, 3, 1, 0, 9}},
 			{"not a ClientHello", []byte{22, 3, 1, 0, 1, 2}},
-			{"TLS 1.2 ClientHello with no key_share extension", tls12},
+			{"no key_share extension", noKeyShare},
 			{"empty key_share list", clientHelloRecord(nil)},
 			// The second key share says that its key has 5 bytes, but the
 			// list has only 1 byte after its length.
@@ -433,8 +417,34 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 	})
 }
 
+// plainOfferedGroups returns the groups that a crypto/tls client with the given
+// CurvePreferences offers, as a test server reads them, or nil when the client
+// sends no ClientHello.
+func plainOfferedGroups(t *testing.T, cert tls.Certificate, roots *x509.CertPool, curves []tls.CurveID, timeout time.Duration) []tls.CurveID {
+	t.Helper()
+	addr, handshakes := serveNativeTLSHello(t, &tls.Config{
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+	})
+	dialer := &tls.Dialer{
+		NetDialer: &net.Dialer{Timeout: timeout},
+		Config:    &tls.Config{RootCAs: roots, CurvePreferences: curves},
+	}
+	// The handshake fails when the client sends no ClientHello, and that is
+	// what the caller checks.
+	if conn, err := dialer.Dial("tcp", addr); err == nil {
+		require.NoError(t, conn.Close())
+	}
+	offered, _ := handshakes.get(t)
+	if len(offered) == 0 {
+		return nil
+	}
+	return offered[0].Groups
+}
+
 // clientHelloRecord returns a TLS record with a ClientHello that has one
-// extension, key_share, with the client_shares list shares.
+// extension, key_share, with the client_shares list shares. Its first
+// extension type is at bytes 52 and 53.
 func clientHelloRecord(shares []byte) []byte {
 	ext := []byte{0x00, 0x33, byte((len(shares) + 2) >> 8), byte(len(shares) + 2), byte(len(shares) >> 8), byte(len(shares))}
 	ext = append(ext, shares...)
