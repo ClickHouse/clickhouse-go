@@ -275,8 +275,8 @@ func checkKeyExchange(state tls.ConnectionState, hybridSupport string) error {
 func checkHybridSupport(goVersion, hybridSupport string, probeGroup tls.CurveID, probeErr error) error {
 	switch {
 	case hybridSupport == "yes" && probeErr != nil:
-		return fmt.Errorf("by goHybridSupport, %s has hybrid support, but a plain crypto/tls client with the default settings fails a TLS 1.3 handshake with a local server that accepts only the hybrid groups (%v): a GODEBUG setting (%q) or FIPS 140-3 mode turns them off, or the table is wrong",
-			goVersion, probeErr, godebugSettings())
+		return fmt.Errorf("by goHybridSupport, %s has hybrid support, but a plain crypto/tls client with the default settings fails a TLS 1.3 handshake with a local server that accepts only the hybrid groups (%s): a GODEBUG setting (%q) or FIPS 140-3 mode turns them off, or the table is wrong",
+			goVersion, redactConnectionError(probeErr.Error(), "", "", ""), godebugSettings())
 	case hybridSupport != "yes" && probeErr == nil:
 		return fmt.Errorf("by goHybridSupport, %s has no hybrid support (%s), but a plain crypto/tls client with the default settings negotiates %s with a local server that accepts only the hybrid groups: update the table",
 			goVersion, hybridSupport, keyExchangeGroupName(probeGroup))
@@ -295,26 +295,33 @@ func hybridHandshakeProbe(t *testing.T) (tls.CurveID, error) {
 	t.Helper()
 	cert, roots := localCertificate(t)
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
-		Certificates:     []tls.Certificate{cert},
-		MinVersion:       tls.VersionTLS13,
-		CurvePreferences: hybridKeyExchanges,
+		Certificates: []tls.Certificate{cert},
+		MinVersion:   tls.VersionTLS13,
+		// With no session ticket, the client reads all that the server sends
+		// in the handshake, so its close is clean.
+		SessionTicketsDisabled: true,
+		CurvePreferences:       hybridKeyExchanges,
 	})
-	require.NoError(t, err)
+	if err != nil {
+		t.Fatalf("listen: %s", redactConnectionError(err.Error(), "", "", ""))
+	}
 	// The server reads until the client closes the connection, so that the
 	// client closes first. It stops at the latest at its deadline, or when ln
-	// is closed before a client connects. Its errors are the other side of the
-	// error of the client, which the probe returns.
-	serverDone := make(chan struct{})
+	// is closed before a client connects. When the handshake fails, the error
+	// of the server is the other side of the error of the client, which the
+	// probe returns.
+	serverErr := make(chan error, 1)
 	go func() {
-		defer close(serverDone)
 		conn, err := ln.Accept()
 		if err != nil {
+			serverErr <- err
 			return
 		}
-		if conn.SetDeadline(time.Now().Add(10*time.Second)) == nil {
-			_, _ = io.Copy(io.Discard, conn)
+		err = conn.SetDeadline(time.Now().Add(10 * time.Second))
+		if err == nil {
+			_, err = io.Copy(io.Discard, conn)
 		}
-		_ = conn.Close()
+		serverErr <- errors.Join(err, conn.Close())
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -325,7 +332,9 @@ func hybridHandshakeProbe(t *testing.T) (tls.CurveID, error) {
 		require.NoError(t, conn.Close())
 	}
 	require.NoError(t, ln.Close())
-	<-serverDone
+	if err := <-serverErr; dialErr == nil && err != nil {
+		t.Fatalf("local server of the probe: %s", redactConnectionError(err.Error(), "", "", ""))
+	}
 	return group, dialErr
 }
 
