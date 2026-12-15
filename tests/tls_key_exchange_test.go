@@ -147,7 +147,8 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // Before that connect and ping, each entry point connects with a TLS
 // configuration whose VerifyPeerCertificate returns an error, then with one
 // whose VerifyConnection returns an error. Each of these two connects must
-// fail with the error of the callback.
+// fail with the error of the callback, call the callback once, and leave the
+// configuration as it was.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients, and the key client for the
@@ -232,22 +233,36 @@ func TestTLSKeyExchange(t *testing.T) {
 				// error must fail the connect with that error. A client that
 				// gives the handshake a copy of the configuration without the
 				// callback, or that drops the error of the callback, connects.
+				// After the late-connection window of the connect below, each
+				// callback must have been called once, and the configuration must
+				// be the same: a client that tries again after a failed handshake,
+				// for example with classical groups, or that changes the
+				// configuration after it, fails.
+				type rejectedConnect struct {
+					callback string
+					tls      *tls.Config
+					settings map[string]any
+					calls    atomic.Int64
+				}
+				var rejected []*rejectedConnect
 				for _, callback := range []string{"VerifyPeerCertificate", "VerifyConnection"} {
 					opts := entryPoint.options(t, useHTTP)
 					require.NotNil(t, opts.TLS)
+					reject := &rejectedConnect{callback: callback, tls: opts.TLS}
+					rejected = append(rejected, reject)
 					errRejected := fmt.Errorf("the %s of the test rejects the connection", callback)
-					var calls atomic.Int64
 					if callback == "VerifyPeerCertificate" {
 						opts.TLS.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error {
-							calls.Add(1)
+							reject.calls.Add(1)
 							return errRejected
 						}
 					} else {
 						opts.TLS.VerifyConnection = func(tls.ConnectionState) error {
-							calls.Add(1)
+							reject.calls.Add(1)
 							return errRejected
 						}
 					}
+					reject.settings = tlsSettings(opts.TLS)
 					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 					err := entryPoint.ping(ctx, t, opts)
 					cancel()
@@ -257,44 +272,14 @@ func TestTLSKeyExchange(t *testing.T) {
 					case !errors.Is(err, errRejected):
 						t.Errorf("with a %s that returns an error, the connect failed with another error: %s", callback, describe(err))
 					}
-					if calls.Load() == 0 {
-						t.Errorf("the client did not call the %s of the TLS configuration", callback)
-					}
 				}
 
 				opts := entryPoint.options(t, useHTTP)
 				require.NotNil(t, opts.TLS)
-				// VerifyConnection records the state of each handshake, then
-				// returns the result of the VerifyConnection that the
-				// configuration had, if any. It does not change the key exchange
-				// settings of the connection. In TLS 1.3, the key exchange comes
-				// before the certificate, so the state has the group. In TLS 1.2,
-				// it comes after, so the group is logged as unknown.
-				// VerifyPeerCertificate counts its calls in the same way: a full
-				// handshake calls each of the two once.
-				var (
-					mu                sync.Mutex
-					states            []tls.ConnectionState
-					peerVerifications atomic.Int64
-				)
-				verify := opts.TLS.VerifyConnection
-				opts.TLS.VerifyConnection = func(state tls.ConnectionState) error {
-					mu.Lock()
-					states = append(states, state)
-					mu.Unlock()
-					if verify != nil {
-						return verify(state)
-					}
-					return nil
-				}
-				verifyPeer := opts.TLS.VerifyPeerCertificate
-				opts.TLS.VerifyPeerCertificate = func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
-					peerVerifications.Add(1)
-					if verifyPeer != nil {
-						return verifyPeer(rawCerts, chains)
-					}
-					return nil
-				}
+				// The recorder reads the state of each handshake. It does not
+				// change the key exchange settings of the connection.
+				var recorder handshakeRecorder
+				recorder.install(opts.TLS)
 				settings := tlsSettings(opts.TLS)
 				// The ping has a deadline, because the transport of OpenDB over
 				// HTTPS has no timeout for the TLS handshake. Each try of the
@@ -318,11 +303,17 @@ func TestTLSKeyExchange(t *testing.T) {
 
 				pingErr := entryPoint.ping(ctx, t, opts)
 				time.Sleep(lateConnectionWindow)
+				for _, reject := range rejected {
+					if n := reject.calls.Load(); n != 1 {
+						t.Errorf("the client called the %s of the TLS configuration %d times for one connect that it rejects, want 1", reject.callback, n)
+					}
+					if changed := changedTLSSettings(reject.settings, tlsSettings(reject.tls)); len(changed) > 0 {
+						t.Errorf("after the connect that the %s rejects, the client changed the TLS configuration of the test: %s", reject.callback, strings.Join(changed, ", "))
+					}
+				}
 
 				// Log the handshakes also when the ping fails after them.
-				mu.Lock()
-				handshakes := slices.Clone(states)
-				mu.Unlock()
+				handshakes := recorder.handshakes()
 				for _, state := range handshakes {
 					t.Logf("PQ-TLS protocol=%s tls=%s group=%s hybrid_support=%s stack=Go %s crypto/tls cloud=%s strict=1 client=%s",
 						logProtocol,
@@ -346,8 +337,11 @@ func TestTLSKeyExchange(t *testing.T) {
 				}
 				// These checks come before the check of the group, so that a
 				// server that selects a classical group does not hide them.
-				if n := peerVerifications.Load(); n != 1 {
+				if n := recorder.peerVerifications.Load(); n != 1 {
 					t.Errorf("the client called the VerifyPeerCertificate of the TLS configuration %d times for one TLS connection, want 1", n)
+				}
+				if recorder.emptyPeerArguments.Load() > 0 {
+					t.Error("the client called the VerifyPeerCertificate of the TLS configuration with no certificates or no verified chains")
 				}
 				if len(handshakes[0].VerifiedChains) == 0 {
 					t.Error("the client did not verify the certificate of the server")
@@ -394,6 +388,54 @@ func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
 	}
 }
 
+// handshakeRecorder records the TLS handshakes of a TLS configuration: the
+// state of each handshake, from VerifyConnection, and the number of calls of
+// VerifyPeerCertificate, also the calls with no certificates or no verified
+// chains. A full handshake calls each of the two once. In TLS
+// 1.3, the key exchange comes before the certificate, so the state has the
+// group. In TLS 1.2, it comes after, so the state has no group, and the test
+// logs it as unknown.
+type handshakeRecorder struct {
+	mu                 sync.Mutex
+	states             []tls.ConnectionState
+	peerVerifications  atomic.Int64
+	emptyPeerArguments atomic.Int64
+}
+
+// install puts the two callbacks of the recorder into a TLS configuration.
+// Each of them then returns the result of the callback that the configuration
+// had, if any.
+func (r *handshakeRecorder) install(c *tls.Config) {
+	verify := c.VerifyConnection
+	c.VerifyConnection = func(state tls.ConnectionState) error {
+		r.mu.Lock()
+		r.states = append(r.states, state)
+		r.mu.Unlock()
+		if verify != nil {
+			return verify(state)
+		}
+		return nil
+	}
+	verifyPeer := c.VerifyPeerCertificate
+	c.VerifyPeerCertificate = func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
+		r.peerVerifications.Add(1)
+		if len(rawCerts) == 0 || len(chains) == 0 {
+			r.emptyPeerArguments.Add(1)
+		}
+		if verifyPeer != nil {
+			return verifyPeer(rawCerts, chains)
+		}
+		return nil
+	}
+}
+
+// handshakes returns the states of the handshakes that the recorder saw.
+func (r *handshakeRecorder) handshakes() []tls.ConnectionState {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.states)
+}
+
 // tlsSettings returns each exported field of a TLS configuration, by name, also
 // the fields of a later Go release. A list, a map, an array and a struct are
 // copies, element by element and also the lists and maps in them, so a change
@@ -404,8 +446,9 @@ func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
 // that gets another pointer or function, is a change. Another closure of the
 // same function literal is not. An interface is given by its dynamic value: a
 // value that holds a function, such as a struct with a function field, always
-// counts as changed, but the TLS configurations of TestTLSKeyExchange set no
-// interface field. Other values are given as they are.
+// counts as changed, and so does a function in an element of a list or a map,
+// but the TLS configurations of TestTLSKeyExchange set no interface field and
+// no such list or map. Other values are given as they are.
 func tlsSettings(c *tls.Config) map[string]any {
 	settings := map[string]any{}
 	config := reflect.ValueOf(c).Elem()
@@ -777,6 +820,24 @@ func cloudProviderRegion(host string) string {
 		return "unknown"
 	}
 	return parts[2] + "/" + parts[1]
+}
+
+// holdsFunc reports whether a value of a type is a function, or has one in its
+// elements or its fields, other than behind a pointer or an interface.
+func holdsFunc(typ reflect.Type) bool {
+	switch typ.Kind() {
+	case reflect.Func:
+		return true
+	case reflect.Array, reflect.Slice, reflect.Map:
+		return holdsFunc(typ.Elem())
+	case reflect.Struct:
+		for i := 0; i < typ.NumField(); i++ {
+			if holdsFunc(typ.Field(i).Type) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func TestTLSKeyExchangeLogFields(t *testing.T) {
@@ -1210,7 +1271,9 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			// removed in place is.
 			key, keyOK := nonZero(field.Type.Key())
 			element, elementOK := nonZero(field.Type.Elem())
-			if !keyOK || !elementOK {
+			if !keyOK || !elementOK || holdsFunc(field.Type.Elem()) {
+				// tlsSettings always gives a map with a function in it as
+				// changed.
 				t.Logf("tls.Config.%s has no case for a change in place", field.Name)
 				continue
 			}
@@ -1224,6 +1287,150 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			require.Equal(t, []string{field.Name}, changedTLSSettings(before, tlsSettings(c)), field.Name)
 		}
 		require.Len(t, tlsSettings(newConfig()), compared)
+	})
+	t.Run("handshakeRecorder", func(t *testing.T) {
+		cert, roots := localCertificate(t)
+		errEarlier := errors.New("the earlier callback rejects the server")
+		// record is a record of the recorder, or what the server saw.
+		type record struct {
+			version           uint16
+			group             tls.CurveID
+			helloRetryRequest bool
+		}
+		for _, tt := range []struct {
+			name    string
+			server  *tls.Config // the versions and the group that the server allows
+			group   tls.CurveID // the group of the server, which the client must offer
+			earlier func(*tls.Config)
+			want    record // the record of the recorder
+		}{
+			{
+				name:   "TLS 1.3 with the group of a key share",
+				server: &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}},
+				group:  tls.X25519MLKEM768,
+				want:   record{tls.VersionTLS13, tls.X25519MLKEM768, false},
+			},
+			{
+				// crypto/tls sends no key share for P-521, so the server asks
+				// for one with a HelloRetryRequest.
+				name:   "TLS 1.3 with a group with no key share",
+				server: &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.CurveP521}},
+				group:  tls.CurveP521,
+				want:   record{tls.VersionTLS13, tls.CurveP521, true},
+			},
+			{
+				name:   "TLS 1.2",
+				server: &tls.Config{MaxVersion: tls.VersionTLS12, CurvePreferences: []tls.CurveID{tls.CurveP384}},
+				group:  tls.CurveP384,
+				want:   record{tls.VersionTLS12, 0, false},
+			},
+			{
+				name:    "an earlier VerifyConnection that returns an error",
+				server:  &tls.Config{MinVersion: tls.VersionTLS13},
+				earlier: func(c *tls.Config) { c.VerifyConnection = func(tls.ConnectionState) error { return errEarlier } },
+			},
+			{
+				name:   "an earlier VerifyPeerCertificate that returns an error",
+				server: &tls.Config{MinVersion: tls.VersionTLS13},
+				earlier: func(c *tls.Config) {
+					c.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error { return errEarlier }
+				},
+			},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				server := tt.server.Clone()
+				server.Certificates = []tls.Certificate{cert}
+				server.SessionTicketsDisabled = true
+				offered := make(chan []tls.CurveID, 1)
+				server.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+					select {
+					case offered <- slices.Clone(hello.SupportedCurves):
+					default:
+					}
+					return nil, nil
+				}
+				ln, err := tls.Listen("tcp", "127.0.0.1:0", server)
+				require.NoError(t, err)
+				// The server completes the handshake, then reads until the
+				// client closes the connection. It stops at its deadline, or
+				// when the listener closes before a client connects.
+				seen := make(chan record, 1)
+				done := make(chan error, 1)
+				go func() {
+					conn, err := ln.Accept()
+					if err != nil {
+						done <- err
+						return
+					}
+					tlsConn := conn.(*tls.Conn)
+					err = tlsConn.SetDeadline(time.Now().Add(10 * time.Second))
+					if err == nil {
+						err = tlsConn.Handshake()
+					}
+					if err == nil {
+						state := tlsConn.ConnectionState()
+						seen <- record{state.Version, state.CurveID, state.HelloRetryRequest}
+						_, err = io.Copy(io.Discard, tlsConn)
+					}
+					done <- errors.Join(err, tlsConn.Close())
+				}()
+
+				client := &tls.Config{ServerName: "localhost", RootCAs: roots}
+				if tt.earlier != nil {
+					tt.earlier(client)
+				}
+				var recorder handshakeRecorder
+				recorder.install(client)
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				conn, dialErr := (&tls.Dialer{Config: client}).DialContext(ctx, "tcp", ln.Addr().String())
+				if dialErr == nil {
+					require.NoError(t, conn.Close())
+				}
+				require.NoError(t, ln.Close())
+				serverErr := <-done
+				if tt.earlier != nil {
+					// The recorder gives the handshake the error of the earlier
+					// callback. VerifyPeerCertificate comes first.
+					require.ErrorIs(t, dialErr, errEarlier)
+					require.Error(t, serverErr, "the server must see the handshake fail")
+					require.Equal(t, int64(1), recorder.peerVerifications.Load())
+					return
+				}
+				select {
+				case groups := <-offered:
+					if !slices.Contains(groups, tt.group) {
+						// A GODEBUG setting or FIPS 140-3 mode can remove it.
+						t.Skipf("the client does not offer %s", tt.group)
+					}
+				default:
+					t.Fatalf("the server got no ClientHello: %v", dialErr)
+				}
+				require.NoError(t, dialErr)
+				require.NoError(t, serverErr)
+				saw := <-seen
+
+				handshakes := recorder.handshakes()
+				require.Len(t, handshakes, 1)
+				require.Equal(t, int64(1), recorder.peerVerifications.Load())
+				require.Zero(t, recorder.emptyPeerArguments.Load())
+				got := record{handshakes[0].Version, handshakes[0].CurveID, handshakes[0].HelloRetryRequest}
+				require.Equal(t, tt.want, got)
+				// The server agrees, except on the group of TLS 1.2, which the
+				// recorder sees before the key exchange.
+				if tt.want.version == tls.VersionTLS12 {
+					saw.group = 0
+				}
+				require.Equal(t, saw, got)
+			})
+		}
+	})
+	t.Run("holdsFunc", func(t *testing.T) {
+		require.True(t, holdsFunc(reflect.TypeFor[map[string]func()]()))
+		require.True(t, holdsFunc(reflect.TypeFor[[]struct{ check func() error }]()))
+		require.False(t, holdsFunc(reflect.TypeFor[map[string]*tls.Certificate]()))
+		require.False(t, holdsFunc(reflect.TypeFor[[]any]()))
+		require.False(t, holdsFunc(reflect.TypeFor[tls.Certificate]()))
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
 		// The table must describe the runtime that runs the tests.
