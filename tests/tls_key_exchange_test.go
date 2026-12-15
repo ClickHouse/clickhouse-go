@@ -287,7 +287,13 @@ func TestTLSKeyExchange(t *testing.T) {
 				// of ping has closed the client of a connect: that Cleanup is
 				// registered later, so it runs first. Close must not change the
 				// TLS configuration, the options or the GODEBUG variable either.
-				checkAfterClose := func(connect string, c *tls.Config, settings map[string]any, o *clickhouse.Options, options map[string]any) {
+				// The caller registers the returned function as a Cleanup after
+				// ping, so that it reads GODEBUG just before that Close: the
+				// Cleanups of the three connects of a subtest run in the reverse
+				// order of their connects, after all of them.
+				checkAfterClose := func(connect string, c *tls.Config, settings map[string]any, o *clickhouse.Options, options map[string]any) (beforeClose func()) {
+					var godebug string
+					var godebugSet bool
 					t.Cleanup(func() {
 						if changed := changedSettings(settings, tlsSettings(c)); len(changed) > 0 {
 							t.Errorf("after Close, the client of the %s changed the TLS configuration of the test: %s", connect, strings.Join(changed, ", "))
@@ -295,10 +301,11 @@ func TestTLSKeyExchange(t *testing.T) {
 						if changed := changedSettings(options, optionSettings(o)); len(changed) > 0 {
 							t.Errorf("after Close, the client of the %s changed the options of the test: %s", connect, strings.Join(changed, ", "))
 						}
-						if value, set := os.LookupEnv("GODEBUG"); value != startGODEBUG || set != startGODEBUGSet {
-							t.Errorf("after Close, the client of the %s changed the GODEBUG variable of the process", connect)
+						if value, set := os.LookupEnv("GODEBUG"); value != godebug || set != godebugSet {
+							t.Errorf("Close of the client of the %s changed the GODEBUG variable of the process", connect)
 						}
 					})
+					return func() { godebug, godebugSet = os.LookupEnv("GODEBUG") }
 				}
 				for _, callback := range []string{"VerifyPeerCertificate", "VerifyConnection"} {
 					opts := entryPoint.options(t, useHTTP)
@@ -319,13 +326,14 @@ func TestTLSKeyExchange(t *testing.T) {
 					}
 					reject.settings = tlsSettings(opts.TLS)
 					reject.options = optionSettings(opts)
-					checkAfterClose("connect that the "+callback+" rejects", opts.TLS, reject.settings, opts, reject.options)
+					beforeClose := checkAfterClose("connect that the "+callback+" rejects", opts.TLS, reject.settings, opts, reject.options)
 					ctx, cancel := context.WithTimeout(context.Background(), connectTimeLimit)
 					if useHTTP {
 						ctx = httptrace.WithClientTrace(ctx, reject.connections.clientTrace())
 					}
 					err := entryPoint.ping(ctx, t, opts)
 					end := time.Now()
+					t.Cleanup(beforeClose)
 					deadline, _ := ctx.Deadline()
 					cancel()
 					switch {
@@ -346,7 +354,8 @@ func TestTLSKeyExchange(t *testing.T) {
 				// the TLS configuration of the entry point must have no settings
 				// of its own, as a new tls.Config: a group list or a TLS version of
 				// the test harness, or of ParseDSN, that the service accepts would
-				// pass the subtests.
+				// pass the subtests. A change of the TLS configuration of ParseDSN
+				// on purpose must change this check too.
 				if changed := changedSettings(tlsSettings(&tls.Config{}), beforeRecorder); len(changed) > 0 {
 					t.Fatalf("the TLS configuration of the %s entry point has the settings %s, want those of a new tls.Config", entryPoint.name, strings.Join(changed, ", "))
 				}
@@ -356,7 +365,7 @@ func TestTLSKeyExchange(t *testing.T) {
 				}
 				settings := tlsSettings(opts.TLS)
 				options := optionSettings(opts)
-				checkAfterClose("connect and ping", opts.TLS, settings, opts, options)
+				beforeClose := checkAfterClose("connect and ping", opts.TLS, settings, opts, options)
 				// The ping has a deadline, because the transport of OpenDB over
 				// HTTPS has no timeout for the TLS handshake. Each try of the
 				// client to connect again over HTTPS, and each native ping, has the
@@ -382,6 +391,7 @@ func TestTLSKeyExchange(t *testing.T) {
 				pingErr := entryPoint.ping(ctx, t, opts)
 				// The end of the ping, before the wait for late connections.
 				pingEnd := time.Now()
+				t.Cleanup(beforeClose)
 				time.Sleep(lateConnectionWindow)
 				for _, reject := range rejected {
 					if n := reject.calls.Load(); n != 1 {
