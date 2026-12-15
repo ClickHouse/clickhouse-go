@@ -136,11 +136,18 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // the next one. On a Go release that has no hybrid support by
 // goHybridSupport, the key exchange must be classical.
 //
-// The client must also verify the certificate of the server. After the
-// handshake, each exported field of the TLS configuration of the test must be
-// the same as before the connect, the GODEBUG variable the same as at the
-// process start, and the result of the hybrid probe the same as at the test
-// start, because a pool of the client gives them to each later connection.
+// The client must also verify the certificate of the server, and call the
+// VerifyPeerCertificate and the VerifyConnection of the TLS configuration once
+// for the connection. After the handshake, each exported field of the TLS
+// configuration of the test must be the same as before the connect, the
+// GODEBUG variable the same as at the process start, and the result of the
+// hybrid probe the same as at the test start, because a pool of the client
+// gives them to each later connection.
+//
+// Before that connect and ping, each entry point connects with a TLS
+// configuration whose VerifyPeerCertificate returns an error, then with one
+// whose VerifyConnection returns an error. Each of these two connects must
+// fail with the error of the callback.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients, and the key client for the
@@ -221,6 +228,40 @@ func TestTLSKeyExchange(t *testing.T) {
 		}
 		for _, entryPoint := range entryPoints {
 			t.Run(entryPoint.name, func(t *testing.T) {
+				// A verify callback of the TLS configuration that returns an
+				// error must fail the connect with that error. A client that
+				// gives the handshake a copy of the configuration without the
+				// callback, or that drops the error of the callback, connects.
+				for _, callback := range []string{"VerifyPeerCertificate", "VerifyConnection"} {
+					opts := entryPoint.options(t, useHTTP)
+					require.NotNil(t, opts.TLS)
+					errRejected := fmt.Errorf("the %s of the test rejects the connection", callback)
+					var calls atomic.Int64
+					if callback == "VerifyPeerCertificate" {
+						opts.TLS.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error {
+							calls.Add(1)
+							return errRejected
+						}
+					} else {
+						opts.TLS.VerifyConnection = func(tls.ConnectionState) error {
+							calls.Add(1)
+							return errRejected
+						}
+					}
+					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					err := entryPoint.ping(ctx, t, opts)
+					cancel()
+					switch {
+					case err == nil:
+						t.Errorf("the client connected, although the %s of the TLS configuration returned an error", callback)
+					case !errors.Is(err, errRejected):
+						t.Errorf("with a %s that returns an error, the connect failed with another error: %s", callback, describe(err))
+					}
+					if calls.Load() == 0 {
+						t.Errorf("the client did not call the %s of the TLS configuration", callback)
+					}
+				}
+
 				opts := entryPoint.options(t, useHTTP)
 				require.NotNil(t, opts.TLS)
 				// VerifyConnection records the state of each handshake, then
@@ -229,9 +270,12 @@ func TestTLSKeyExchange(t *testing.T) {
 				// settings of the connection. In TLS 1.3, the key exchange comes
 				// before the certificate, so the state has the group. In TLS 1.2,
 				// it comes after, so the group is logged as unknown.
+				// VerifyPeerCertificate counts its calls in the same way: a full
+				// handshake calls each of the two once.
 				var (
-					mu     sync.Mutex
-					states []tls.ConnectionState
+					mu                sync.Mutex
+					states            []tls.ConnectionState
+					peerVerifications atomic.Int64
 				)
 				verify := opts.TLS.VerifyConnection
 				opts.TLS.VerifyConnection = func(state tls.ConnectionState) error {
@@ -240,6 +284,14 @@ func TestTLSKeyExchange(t *testing.T) {
 					mu.Unlock()
 					if verify != nil {
 						return verify(state)
+					}
+					return nil
+				}
+				verifyPeer := opts.TLS.VerifyPeerCertificate
+				opts.TLS.VerifyPeerCertificate = func(rawCerts [][]byte, chains [][]*x509.Certificate) error {
+					peerVerifications.Add(1)
+					if verifyPeer != nil {
+						return verifyPeer(rawCerts, chains)
 					}
 					return nil
 				}
@@ -294,6 +346,9 @@ func TestTLSKeyExchange(t *testing.T) {
 				}
 				// These checks come before the check of the group, so that a
 				// server that selects a classical group does not hide them.
+				if n := peerVerifications.Load(); n != 1 {
+					t.Errorf("the client called the VerifyPeerCertificate of the TLS configuration %d times for one TLS connection, want 1", n)
+				}
 				if len(handshakes[0].VerifiedChains) == 0 {
 					t.Error("the client did not verify the certificate of the server")
 				}
@@ -340,15 +395,17 @@ func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
 }
 
 // tlsSettings returns each exported field of a TLS configuration, by name, also
-// the fields of a later Go release. A pointer and a map are given by their
-// address, and a function by the address of its code: a field that is set or
-// cleared, or that gets another pointer, map or function, is a change. A change
-// inside a certificate pool is not, and neither is another closure of the same
-// function literal. An interface is given by its dynamic value: a value that
-// holds a function, such as a struct with a function field, always counts as
-// changed, but the TLS configurations of TestTLSKeyExchange set no interface
-// field. A list is a copy, so a change of a list in place is a change. Other
-// values are given as they are.
+// the fields of a later Go release. A list, a map, an array and a struct are
+// copies, element by element and also the lists and maps in them, so a change
+// in place, such as a new order of a list or a new entry of a map, is a change.
+// A certificate pool is a copy made with CertPool.Clone, so a certificate that
+// is added to the pool is a change. Another pointer is given by its address,
+// and a function by the address of its code: a field that is set or cleared, or
+// that gets another pointer or function, is a change. Another closure of the
+// same function literal is not. An interface is given by its dynamic value: a
+// value that holds a function, such as a struct with a function field, always
+// counts as changed, but the TLS configurations of TestTLSKeyExchange set no
+// interface field. Other values are given as they are.
 func tlsSettings(c *tls.Config) map[string]any {
 	settings := map[string]any{}
 	config := reflect.ValueOf(c).Elem()
@@ -360,25 +417,81 @@ func tlsSettings(c *tls.Config) map[string]any {
 	return settings
 }
 
+// certPoolSetting is the copy of a certificate pool in tlsSettings. A nil pool
+// is the system pool of the client.
+type certPoolSetting struct {
+	pool *x509.CertPool
+}
+
+// certPoolType is the type of a certificate pool field.
+var certPoolType = reflect.TypeFor[*x509.CertPool]()
+
 // tlsSettingValue returns the value of a field for tlsSettings.
 func tlsSettingValue(v reflect.Value) any {
 	switch v.Kind() {
-	case reflect.Func, reflect.Pointer, reflect.Map, reflect.Chan, reflect.UnsafePointer:
+	case reflect.Pointer:
+		if v.Type() == certPoolType {
+			if v.IsNil() {
+				return certPoolSetting{}
+			}
+			return certPoolSetting{pool: v.Interface().(*x509.CertPool).Clone()}
+		}
+		return v.Pointer()
+	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
 		return v.Pointer()
 	case reflect.Interface:
 		if v.IsNil() {
 			return nil
 		}
 		return tlsSettingValue(v.Elem())
-	case reflect.Slice:
-		if v.IsNil() {
-			return nil
-		}
-		list := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
-		reflect.Copy(list, v)
-		return list.Interface()
+	case reflect.Slice, reflect.Map, reflect.Array, reflect.Struct:
+		return copyTLSSetting(v).Interface()
 	default:
 		return v.Interface()
+	}
+}
+
+// copyTLSSetting returns a copy of a list, a map, an array or a struct, with a
+// copy of each element and of each exported field of a struct. An unexported
+// field of a struct and the value of a pointer, a function or an interface are
+// not copied.
+func copyTLSSetting(v reflect.Value) reflect.Value {
+	switch v.Kind() {
+	case reflect.Slice:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+		for i := 0; i < v.Len(); i++ {
+			c.Index(i).Set(copyTLSSetting(v.Index(i)))
+		}
+		return c
+	case reflect.Array:
+		c := reflect.New(v.Type()).Elem()
+		for i := 0; i < v.Len(); i++ {
+			c.Index(i).Set(copyTLSSetting(v.Index(i)))
+		}
+		return c
+	case reflect.Map:
+		if v.IsNil() {
+			return v
+		}
+		c := reflect.MakeMapWithSize(v.Type(), v.Len())
+		for entry := v.MapRange(); entry.Next(); {
+			c.SetMapIndex(copyTLSSetting(entry.Key()), copyTLSSetting(entry.Value()))
+		}
+		return c
+	case reflect.Struct:
+		c := reflect.New(v.Type()).Elem()
+		c.Set(v)
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				c.Field(i).Set(copyTLSSetting(v.Field(i)))
+			}
+		}
+		return c
+	default:
+		return v
 	}
 }
 
@@ -388,7 +501,12 @@ func tlsSettingValue(v reflect.Value) any {
 func changedTLSSettings(before, after map[string]any) []string {
 	var changed []string
 	for name, value := range before {
-		if !reflect.DeepEqual(value, after[name]) {
+		equal := reflect.DeepEqual(value, after[name])
+		if pool, ok := value.(certPoolSetting); ok {
+			other, ok := after[name].(certPoolSetting)
+			equal = ok && pool.pool.Equal(other.pool)
+		}
+		if !equal {
 			changed = append(changed, name)
 		}
 	}
@@ -492,10 +610,12 @@ func hybridHandshakeProbe(t *testing.T) (tls.CurveID, error) {
 }
 
 // localCertificate returns a self-signed certificate for localhost, and a
-// pool with it.
+// pool with it. The key is ECDSA P-384, because a GODEBUG setting such as
+// tlsauth=no256ecc makes crypto/tls refuse a P-256 certificate, and the probe
+// would then fail for another reason than the key exchange.
 func localCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	require.NoError(t, err)
 	template := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
@@ -957,10 +1077,19 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 	})
 	t.Run("changedTLSSettings", func(t *testing.T) {
 		cert, _ := localCertificate(t)
-		// Clone shares the lists, so each case gets a new configuration.
+		otherCert, _ := localCertificate(t)
+		// Clone shares the lists and the pools, so each case gets a new
+		// configuration, with its own copy of the certificate.
 		newConfig := func() *tls.Config {
+			own := cert
+			own.Certificate = [][]byte{slices.Clone(cert.Certificate[0])}
+			roots, clients := x509.NewCertPool(), x509.NewCertPool()
+			roots.AddCert(cert.Leaf)
+			clients.AddCert(cert.Leaf)
 			return &tls.Config{
-				Certificates:     []tls.Certificate{cert},
+				Certificates:     []tls.Certificate{own},
+				RootCAs:          roots,
+				ClientCAs:        clients,
 				CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
 				CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
 				NextProtos:       []string{"http/1.1"},
@@ -980,8 +1109,8 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			change(c)
 			return changedTLSSettings(before, tlsSettings(c))
 		}
-		// Changes of lists in place, a function that is cleared or replaced,
-		// and the interface fields.
+		// Changes of lists and pools in place, a function that is cleared or
+		// replaced, and the interface fields.
 		interfaceFields := map[string]func(*tls.Config){
 			"ClientSessionCache": func(c *tls.Config) { c.ClientSessionCache = tls.NewLRUClientSessionCache(1) },
 			"KeyLogWriter":       func(c *tls.Config) { c.KeyLogWriter = os.Stderr },
@@ -993,9 +1122,13 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			"CurvePreferences": func(c *tls.Config) { c.CurvePreferences[0] = tls.X25519 },
 			"NextProtos":       func(c *tls.Config) { c.NextProtos[0] = "h2" },
 			"VerifyConnection": func(c *tls.Config) { c.VerifyConnection = nil },
+			"RootCAs":          func(c *tls.Config) { c.RootCAs.AddCert(otherCert.Leaf) },
+			"ClientCAs":        func(c *tls.Config) { c.ClientCAs.AddCert(otherCert.Leaf) },
 		} {
 			require.Equal(t, []string{name}, changed(change), name)
 		}
+		// A change in place of a list in an element of a list.
+		require.Equal(t, []string{"Certificates"}, changed(func(c *tls.Config) { c.Certificates[0].Certificate[0][0] ^= 0xff }))
 		require.Equal(t, []string{"VerifyConnection"}, changed(func(c *tls.Config) {
 			c.VerifyConnection = func(tls.ConnectionState) error { return errors.New("another check") }
 		}))
@@ -1022,7 +1155,8 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			case reflect.String:
 				v.SetString("x")
 			case reflect.Chan:
-				v.Set(reflect.MakeChan(typ, 0))
+				// MakeChan makes only a channel in both directions.
+				v.Set(reflect.MakeChan(reflect.ChanOf(reflect.BothDir, typ.Elem()), 0).Convert(typ))
 			case reflect.Slice:
 				v.Set(reflect.MakeSlice(typ, 1, 1))
 			case reflect.Map:
@@ -1069,6 +1203,25 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			require.Equal(t, []string{field.Name}, changed(func(c *tls.Config) {
 				reflect.ValueOf(c).Elem().Field(i).Set(value)
 			}), field.Name)
+			if field.Type.Kind() != reflect.Map {
+				continue
+			}
+			// A map with an entry: the same map is no change, an entry that is
+			// removed in place is.
+			key, keyOK := nonZero(field.Type.Key())
+			element, elementOK := nonZero(field.Type.Elem())
+			if !keyOK || !elementOK {
+				t.Logf("tls.Config.%s has no case for a change in place", field.Name)
+				continue
+			}
+			c := newConfig()
+			entries := reflect.MakeMap(field.Type)
+			entries.SetMapIndex(key, element)
+			reflect.ValueOf(c).Elem().Field(i).Set(entries)
+			before := tlsSettings(c)
+			require.Empty(t, changedTLSSettings(before, tlsSettings(c)), field.Name)
+			entries.SetMapIndex(key, reflect.Value{})
+			require.Equal(t, []string{field.Name}, changedTLSSettings(before, tlsSettings(c)), field.Name)
 		}
 		require.Len(t, tlsSettings(newConfig()), compared)
 	})
