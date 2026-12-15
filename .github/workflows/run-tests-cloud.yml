@@ -92,7 +92,20 @@ jobs:
           # service is known to offer it. Empty means off.
           CH_EXPECT_HYBRID_KEX: ${{ vars.CH_EXPECT_HYBRID_KEX }}
           GOTOOLCHAIN: "local"
-        run: go test -count=1 -v -run '^TestTLSKeyExchange$' ./tests/
+        # `go test -run` passes with no handshake when the test is renamed, skipped or
+        # filtered out. Then the step gives a warning, and fails in strict mode.
+        run: |
+          log="$RUNNER_TEMP/tls-key-exchange.log"
+          go test -count=1 -v -run '^TestTLSKeyExchange$' ./tests/ | tee "$log"
+          for protocol in native https; do
+            if ! grep -Eq -- '^--- PASS: TestTLSKeyExchange \(' "$log" ||
+              ! grep -q -- "PQ-TLS protocol=$protocol " "$log"; then
+              echo "::warning::TestTLSKeyExchange reported no TLS handshake for $protocol"
+              case "$CH_EXPECT_HYBRID_KEX" in
+                1 | t | T | true | TRUE | True) exit 1 ;;
+              esac
+            fi
+          done
 
   remove-label:
     # Lets a maintainer run the Cloud tests again by adding the label again.
