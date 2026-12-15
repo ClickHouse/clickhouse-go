@@ -95,7 +95,7 @@ const lateConnectionWindow = 500 * time.Millisecond
 // TestTLSKeyExchange, as a context deadline. A timeout of the client can be an
 // idle timeout, which a server that sends its answer slowly does not reach,
 // but the deadline is absolute. The native dial and hello take no context:
-// they end at the DialTimeout of the client.
+// each ends at the DialTimeout of the client.
 const connectTimeLimit = time.Minute
 
 // unknownGoRelease is the support of a Go release that goHybridSupport does
@@ -330,7 +330,8 @@ func TestTLSKeyExchange(t *testing.T) {
 				options := optionSettings(opts)
 				// The ping has a deadline, because the transport of OpenDB over
 				// HTTPS has no timeout for the TLS handshake. Each try of the
-				// client to connect again has the same deadline. Such a try fails
+				// client to connect again over HTTPS, and each native ping, has the
+				// same deadline (a native dial takes no context). Such a try fails
 				// the test when it completes a TLS handshake, and over HTTPS also
 				// when it connects but does not complete the TLS handshake.
 				ctx, cancel := context.WithTimeout(context.Background(), connectTimeLimit)
@@ -1145,6 +1146,8 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			{errors.New("read tcp 10.1.2.3:51234->203.0.113.7:9440: read: connection reset by peer"), deadline.Add(-time.Nanosecond),
 				"read tcp <redacted>-><redacted>: read: connection reset by peer"},
 			{context.DeadlineExceeded, deadline.Add(-time.Nanosecond), "context deadline exceeded"},
+			{fmt.Errorf("handshake: failed to read packet from 203.0.113.7:9440 (conn_id=1, auth_db=default): %w", &net.OpError{Op: "read", Net: "tcp", Err: os.ErrDeadlineExceeded}), deadline.Add(-time.Nanosecond),
+				"handshake: failed to read packet from <redacted> (conn_id=1, auth_db=<redacted>): read tcp: i/o timeout"},
 			// The note depends on the time only, not on the error.
 			{io.EOF, deadline, "it ended at or after the time limit of the test (1m0s): EOF"},
 			// The native protocol sets the deadline of the context on the socket
