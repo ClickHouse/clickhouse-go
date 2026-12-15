@@ -774,15 +774,19 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			}
 		}))
 		defer server.Close()
-		closed, err := net.Listen("tcp", "127.0.0.1:0")
-		require.NoError(t, err)
-		closedAddr := closed.Addr().String()
-		require.NoError(t, closed.Close())
-		// A server that stops each TLS handshake after the ClientHello.
+		// A server that stops each TLS handshake after the ClientHello. It
+		// listens before the next listener closes, so the kernel cannot give it
+		// the port of that listener.
 		stopper, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
 		var stopped sync.WaitGroup
 		stopped.Add(1)
+		t.Cleanup(func() {
+			if err := stopper.Close(); err != nil {
+				t.Errorf("close the listener: %v", err)
+			}
+			stopped.Wait()
+		})
 		go func() {
 			defer stopped.Done()
 			for {
@@ -798,6 +802,11 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				}
 			}
 		}()
+		// An address with no listener: the address of a listener that is closed.
+		closed, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		closedAddr := closed.Addr().String()
+		require.NoError(t, closed.Close())
 		// The same kind of transport as the client: its own DialContext and TLS
 		// configuration.
 		transport := &http.Transport{
@@ -853,8 +862,6 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			require.Equal(t, tt.wantTCP, c.tcp.Load(), tt.name)
 			require.Equal(t, tt.wantTLS, c.tls.Load(), tt.name)
 		}
-		require.NoError(t, stopper.Close())
-		stopped.Wait()
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
 		// The table must describe the runtime that runs the tests.
