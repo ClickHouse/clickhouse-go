@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,6 +95,45 @@ func (env *ClickHouseTestEnvironment) setVersion() error {
 		return fmt.Errorf("get the server version of the test environment: %w", err)
 	}
 	env.Version = v.Version
+	return nil
+}
+
+// externalServer identifies the server and the user that setVersion connects to.
+type externalServer struct {
+	host     string
+	port     int
+	useSSL   bool
+	username string
+	password string
+}
+
+var (
+	externalVersionsMu sync.Mutex
+	externalVersions   = map[externalServer]proto.Version{}
+)
+
+// setExternalVersion sets env.Version for an external server. It reads the version of each
+// server only once in the test process, so that each helper call does not open one more
+// connection. A failed request is not kept: it fails only the calling test.
+func (env *ClickHouseTestEnvironment) setExternalVersion() error {
+	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	if err != nil {
+		return err
+	}
+	key := externalServer{host: env.Host, port: env.Port, useSSL: useSSL, username: env.Username, password: env.Password}
+	if useSSL {
+		key.port = env.SslPort
+	}
+	externalVersionsMu.Lock()
+	defer externalVersionsMu.Unlock()
+	if v, ok := externalVersions[key]; ok {
+		env.Version = v
+		return nil
+	}
+	if err := env.setVersion(); err != nil {
+		return err
+	}
+	externalVersions[key] = env.Version
 	return nil
 }
 
@@ -378,7 +418,7 @@ func GetExternalTestEnvironment(testSet string) (ClickHouseTestEnvironment, erro
 		Host:      GetEnv("CLICKHOUSE_HOST", "localhost"),
 		Database:  GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	if err := env.setVersion(); err != nil {
+	if err := env.setExternalVersion(); err != nil {
 		return ClickHouseTestEnvironment{}, err
 	}
 	return env, nil
