@@ -15,7 +15,11 @@ func JSONStringExample() error {
 		return err
 	}
 
-	if !CheckMinServerVersion(conn, 24, 10, 0) {
+	ok, err := CheckMinServerVersion(conn, 24, 10, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		fmt.Print("unsupported clickhouse version for JSON type")
 		return nil
 	}

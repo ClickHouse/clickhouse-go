@@ -4,11 +4,15 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
@@ -19,10 +23,21 @@ func GetStdTestEnvironment() (clickhouse_tests.ClickHouseTestEnvironment, error)
 	return clickhouse_tests.GetTestEnvironment("std")
 }
 
-func CheckMinServerVersion(conn *sql.DB, major, minor, patch uint64) bool {
+// CheckMinServerVersion reports whether the server of conn has at least the given version.
+// When the version request fails, it fails t and stops the test.
+func CheckMinServerVersion(t testing.TB, conn *sql.DB, major, minor, patch uint64) bool {
+	t.Helper()
+	ok, err := ServerVersionAtLeast(conn, major, minor, patch)
+	require.NoError(t, err, "failed to get the server version")
+	return ok
+}
+
+// ServerVersionAtLeast reports whether the server of conn has at least the given version.
+// It returns the error of the version request. Use it where no testing.TB is available.
+func ServerVersionAtLeast(conn *sql.DB, major, minor, patch uint64) (bool, error) {
 	var res string
 	if err := conn.QueryRow("SELECT version()").Scan(&res); err != nil {
-		panic(err)
+		return false, err
 	}
 	var version proto.Version
 	for i, v := range strings.Split(res, ".") {
@@ -39,7 +54,7 @@ func CheckMinServerVersion(conn *sql.DB, major, minor, patch uint64) bool {
 		Major: major,
 		Minor: minor,
 		Patch: patch,
-	}, version)
+	}, version), nil
 }
 
 func GetDSNConnection(environment string, protocol clickhouse.Protocol, secure bool, opts url.Values) (*sql.DB, error) {
@@ -115,7 +130,11 @@ func GetConnectionFromDSNWithSessionID(dsn string, sessionID string) (*sql.DB, e
 	if err != nil {
 		return conn, err
 	}
-	if CheckMinServerVersion(conn, 22, 8, 0) {
+	ok, err := ServerVersionAtLeast(conn, 22, 8, 0)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	if ok {
 		dsn = fmt.Sprintf("%s&database_replicated_enforce_synchronous_settings=1", dsn)
 	}
 	err = conn.Close()
@@ -150,15 +169,18 @@ func GetConnectionFromDSNWithSessionID(dsn string, sessionID string) (*sql.DB, e
 	return sql.Open("clickhouse", dsn)
 }
 
-func GetConnectionWithOptions(options *clickhouse.Options) *sql.DB {
+func GetConnectionWithOptions(options *clickhouse.Options) (*sql.DB, error) {
 	if options.Settings == nil {
 		options.Settings = clickhouse.Settings{}
 	}
 	conn := clickhouse.OpenDB(options)
-	if CheckMinServerVersion(conn, 22, 8, 0) {
+	ok, err := ServerVersionAtLeast(conn, 22, 8, 0)
+	if err != nil {
+		return nil, errors.Join(err, conn.Close())
+	}
+	if ok {
 		options.Settings["database_replicated_enforce_synchronous_settings"] = "1"
 	}
-	var err error
 	options.Settings["insert_quorum"], err = strconv.Atoi(clickhouse_tests.GetEnv("CLICKHOUSE_QUORUM_INSERT", "1"))
 	options.Settings["insert_quorum_parallel"] = 0
 	options.Settings["select_sequential_consistency"] = 1
@@ -169,9 +191,9 @@ func GetConnectionWithOptions(options *clickhouse.Options) *sql.DB {
 		options.Settings["async_insert"] = 0
 	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return clickhouse.OpenDB(options)
+	return clickhouse.OpenDB(options), nil
 }
 
 func GetOpenDBConnection(environment string, protocol clickhouse.Protocol, settings clickhouse.Settings, tlsConfig *tls.Config, compression *clickhouse.Compression) (*sql.DB, error) {

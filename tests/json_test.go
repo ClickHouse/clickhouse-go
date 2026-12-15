@@ -31,7 +31,7 @@ func setupJSONTest(t *testing.T, protocol clickhouse.Protocol) driver.Conn {
 	})
 	require.NoError(t, err)
 
-	if !CheckMinServerServerVersion(conn, 24, 8, 0) {
+	if !CheckMinServerServerVersion(t, conn, 24, 8, 0) {
 		t.Skip("unsupported clickhouse version for JSON type")
 	}
 
@@ -168,7 +168,7 @@ func TestJSONEmptyArray(t *testing.T) {
 		conn := setupJSONTest(t, protocol)
 		ctx := context.Background()
 
-		if !CheckMinServerServerVersion(conn, 24, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 9, 0) {
 			t.Skip("Empty Array(JSON) depends on JSON strings for empty payload")
 		}
 
@@ -311,7 +311,7 @@ func TestJSONString(t *testing.T) {
 		conn := setupJSONTest(t, protocol)
 		ctx := context.Background()
 
-		if !CheckMinServerServerVersion(conn, 24, 10, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 10, 0) {
 			t.Skip("JSON strings not supported")
 		}
 
@@ -504,7 +504,7 @@ func TestJSONNullableObjectScan(t *testing.T) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		conn := setupJSONTest(t, protocol)
 
-		if !CheckMinServerServerVersion(conn, 25, 2, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 2, 0) {
 			t.Skip("Nullable(JSON) unsupported")
 		}
 
@@ -531,7 +531,7 @@ func TestJSONNullableObjectViaPointer(t *testing.T) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		conn := setupJSONTest(t, protocol)
 
-		if !CheckMinServerServerVersion(conn, 25, 2, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 2, 0) {
 			t.Skip("Nullable(JSON) unsupported")
 		}
 
@@ -574,7 +574,7 @@ func TestJSONNullableStringsScan(t *testing.T) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		conn := setupJSONTest(t, protocol)
 
-		if !CheckMinServerServerVersion(conn, 25, 2, 0) {
+		if !CheckMinServerServerVersion(t, conn, 25, 2, 0) {
 			t.Skip("Nullable(JSON) unsupported")
 		}
 

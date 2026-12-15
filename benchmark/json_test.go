@@ -33,7 +33,7 @@ func prepareJSONTest(ctx context.Context, b *testing.B) driver.Conn {
 		b.Fatal(err)
 	}
 
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 9, 0) {
+	if !clickhouse_tests.CheckMinServerServerVersion(b, conn, 24, 9, 0) {
 		b.Skip("unsupported clickhouse version for JSON type")
 	}
 

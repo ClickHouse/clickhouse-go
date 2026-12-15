@@ -28,6 +28,7 @@ func Test1271(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 	)
+	require.NoError(t, err)
 	defer func() {
 		conn.Exec(context.Background(), "DROP TABLE flush_with_close_query_example")
 		conn.Close()
