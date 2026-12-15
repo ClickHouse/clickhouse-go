@@ -8,6 +8,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,10 +37,10 @@ var hybridKeyExchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768
 // names of a certificate.
 var cloudHostName = regexp.MustCompile(`(?i)[a-z0-9*.-]+\.(clickhouse\.cloud|clickhouse-staging\.com)`)
 
-// ipAddress matches an IP address with a port, as in a dial error: an IPv4
-// address, or an IPv6 address in brackets. A version such as 26.11.7.10 has
-// no port, so it does not match.
-var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.%]+\]:\d+`)
+// ipAddress matches an IP address with a port, as in the error of a
+// connection: an IPv4 address, or an IPv6 address in brackets. A version such
+// as 26.11.7.10 has no port, so it does not match.
+var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Za-z:.%]+\]:\d+`)
 
 // TestTLSKeyExchange connects to the server over native TLS and over HTTPS,
 // through Open and through OpenDB, with the TLS configuration of the other
@@ -59,7 +60,8 @@ var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients. No message of the test names
-// the host, its IP address or the user.
+// the host, the user or the password, and the error of a connection does not
+// show its IP address.
 func TestTLSKeyExchange(t *testing.T) {
 	expectTLS13 := envFlag(t, envExpectTLS13)
 	strict := envFlag(t, envExpectHybridKEX)
@@ -73,25 +75,13 @@ func TestTLSKeyExchange(t *testing.T) {
 	}
 	env := suiteEnvironment(t)
 	redact := func(e error) string {
-		msg := e.Error()
-		secrets := []string{env.Host, env.Password}
-		// The built-in user default is also a word of many messages.
-		if env.Username != "default" {
-			secrets = append(secrets, env.Username)
-		}
-		for _, s := range secrets {
-			if s != "" {
-				msg = strings.ReplaceAll(msg, s, "<redacted>")
-			}
-		}
-		msg = cloudHostName.ReplaceAllString(msg, "<redacted>")
-		return ipAddress.ReplaceAllString(msg, "<redacted>")
+		return redactConnectionError(e.Error(), env.Host, env.Username, env.Password)
 	}
 	strictFlag := 0
 	if strict {
 		strictFlag = 1
 	}
-	hybridSupport := hybridSupport(os.Getenv("GODEBUG"))
+	hybridSupport := hybridSupport(godebugSettings())
 
 	apis := []struct {
 		name string
@@ -208,6 +198,47 @@ func envFlag(t *testing.T, name string) bool {
 	return v
 }
 
+// redactConnectionError removes the host, the user, the password, the names
+// of ClickHouse Cloud hosts and the IP addresses of connections from the
+// message of an error. It removes the user only as a whole word, because the
+// built-in user default is also a part of words such as default_format.
+func redactConnectionError(msg, host, user, password string) string {
+	for _, s := range []string{host, password} {
+		if s != "" {
+			msg = strings.ReplaceAll(msg, s, "<redacted>")
+		}
+	}
+	if user != "" {
+		word := regexp.MustCompile(`(^|[^0-9A-Za-z_])` + regexp.QuoteMeta(user) + `($|[^0-9A-Za-z_])`)
+		// A match takes the character after the user, so two users with one
+		// character between them need a second pass.
+		for {
+			next := word.ReplaceAllString(msg, "${1}<redacted>${2}")
+			if next == msg {
+				break
+			}
+			msg = next
+		}
+	}
+	msg = cloudHostName.ReplaceAllString(msg, "<redacted>")
+	return ipAddress.ReplaceAllString(msg, "<redacted>")
+}
+
+// godebugSettings returns the GODEBUG settings of the test binary: the
+// defaults of the build (from go.mod and //go:debug lines), then the GODEBUG
+// environment variable, whose settings win.
+func godebugSettings() string {
+	settings := os.Getenv("GODEBUG")
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "DefaultGODEBUG" && s.Value != "" {
+				settings = s.Value + "," + settings
+			}
+		}
+	}
+	return settings
+}
+
 // hybridSupport returns the hybrid_support field of the PQ-TLS line for a
 // GODEBUG value: "yes", or "no:tlsmlkem_disabled" when tlsmlkem=0 turns the
 // hybrid groups of crypto/tls off. The last setting of a key wins.
@@ -287,10 +318,38 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 	})
 	t.Run("ipAddress", func(t *testing.T) {
 		require.Equal(t,
-			"dial tcp <redacted>: i/o timeout; read tcp <redacted>-><redacted>: connection reset; dial tcp <redacted>: connection refused (version 26.11.7.10)",
+			"dial tcp <redacted>: i/o timeout; read tcp <redacted>-><redacted>: connection reset; dial tcp <redacted>: connection refused; dial tcp <redacted>: no route (version 26.11.7.10)",
 			ipAddress.ReplaceAllString(
-				"dial tcp 203.0.113.7:9440: i/o timeout; read tcp 10.1.2.3:51234->203.0.113.7:8443: connection reset; dial tcp [2001:db8::7]:8443: connection refused (version 26.11.7.10)",
+				"dial tcp 203.0.113.7:9440: i/o timeout; read tcp 10.1.2.3:51234->203.0.113.7:8443: connection reset; dial tcp [2001:db8::7]:8443: connection refused; dial tcp [fe80::1%eth0]:9440: no route (version 26.11.7.10)",
 				"<redacted>"))
+	})
+	t.Run("redactConnectionError", func(t *testing.T) {
+		for _, tt := range []struct {
+			msg, user, want string
+		}{
+			{
+				msg:  `Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443?default_format=Native": dial tcp 203.0.113.7:8443: i/o timeout`,
+				user: "default",
+				want: `Post "https://<redacted>:8443?default_format=Native": dial tcp <redacted>: i/o timeout`,
+			},
+			{
+				msg:  "code: 516, message: default: Authentication failed: password is incorrect, or there is no user with such name (pw-secret)",
+				user: "default",
+				want: "code: 516, message: <redacted>: Authentication failed: password is incorrect, or there is no user with such name (<redacted>)",
+			},
+			{
+				msg:  "default default,default",
+				user: "default",
+				want: "<redacted> <redacted>,<redacted>",
+			},
+			{
+				msg:  "user ci.bot: denied; user ci_bot: denied",
+				user: "ci.bot",
+				want: "user <redacted>: denied; user ci_bot: denied",
+			},
+		} {
+			require.Equal(t, tt.want, redactConnectionError(tt.msg, "abc123.us-east-2.aws.clickhouse.cloud", tt.user, "pw-secret"), tt.msg)
+		}
 	})
 	t.Run("hybridSupport", func(t *testing.T) {
 		for _, tt := range []struct {
