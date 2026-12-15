@@ -16,6 +16,8 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httptrace"
 	"os"
 	"regexp"
 	"runtime"
@@ -91,6 +93,11 @@ var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.
 // address, so a time such as 09:44:00 stays.
 var ipv6Text = regexp.MustCompile(`[0-9A-Fa-f]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[0-9A-Za-z_.-]+)?`)
 
+// quotedText matches a text in double quotes, with Go escapes. An error quotes
+// a value that it got from the server or the request, such as a URL, or the
+// Location header of a redirect, which can have no scheme.
+var quotedText = regexp.MustCompile(`"(?:\\.|[^"\\])*"`)
+
 // urlText matches a URL, as in the error of an HTTP request. The URL of a
 // redirect can name another host and a user. The error writes the URL in
 // double quotes with Go escapes, so the URL ends at a space or at a double
@@ -150,16 +157,7 @@ func TestTLSKeyExchange(t *testing.T) {
 		opts := ClientOptionsFromEnv(env, nil, useHTTP)
 		return &opts
 	}
-	// The ping has a deadline, because the transport of OpenDB over HTTPS has
-	// no timeout for the TLS handshake. Each try of the client to connect
-	// again has the same deadline, and makes one more TLS connection, which
-	// fails the test.
-	pingContext := func(t *testing.T) context.Context {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		t.Cleanup(cancel)
-		return ctx
-	}
-	open := func(t *testing.T, opts *clickhouse.Options) error {
+	open := func(ctx context.Context, t *testing.T, opts *clickhouse.Options) error {
 		conn, err := clickhouse.Open(opts)
 		if err != nil {
 			return fmt.Errorf("open: %w", err)
@@ -169,22 +167,22 @@ func TestTLSKeyExchange(t *testing.T) {
 				t.Errorf("close: %s", describe(closeErr))
 			}
 		})
-		return conn.Ping(pingContext(t))
+		return conn.Ping(ctx)
 	}
 	entryPoints := []struct {
 		name    string
 		options func(t *testing.T, useHTTP bool) *clickhouse.Options
-		ping    func(t *testing.T, opts *clickhouse.Options) error
+		ping    func(ctx context.Context, t *testing.T, opts *clickhouse.Options) error
 	}{
 		{"Open", optionsFromEnv, open},
-		{"OpenDB", optionsFromEnv, func(t *testing.T, opts *clickhouse.Options) error {
+		{"OpenDB", optionsFromEnv, func(ctx context.Context, t *testing.T, opts *clickhouse.Options) error {
 			db := clickhouse.OpenDB(opts)
 			t.Cleanup(func() {
 				if closeErr := db.Close(); closeErr != nil {
 					t.Errorf("close: %s", describe(closeErr))
 				}
 			})
-			return db.PingContext(pingContext(t))
+			return db.PingContext(ctx)
 		}},
 		// ParseDSN makes its own TLS configuration for secure=true.
 		{"ParseDSN", func(t *testing.T, useHTTP bool) *clickhouse.Options {
@@ -223,17 +221,25 @@ func TestTLSKeyExchange(t *testing.T) {
 					states = append(states, state)
 					return nil
 				}
+				// The ping has a deadline, because the transport of OpenDB over
+				// HTTPS has no timeout for the TLS handshake. Each try of the
+				// client to connect again has the same deadline, and makes one more
+				// connection, which fails the test.
+				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
 				// VerifyConnection does not see a try that ends before the
 				// certificate, such as a plain TCP connection, or a TLS handshake
-				// that the server stops after the ClientHello. Over HTTPS, the test
-				// also counts the TCP connections of the transport of the client.
-				// The native dial has no such hook.
-				var tcpConnections atomic.Int64
+				// that the server stops after the ClientHello. Over HTTPS, a trace
+				// of the ping context also counts the TCP connections and the TLS
+				// handshakes that the transport of the client makes for the
+				// requests of the ping. The trace does not change the transport.
+				// The native dial takes no context, so it has no trace.
+				var connections connectionTrace
 				if useHTTP {
-					opts.TransportFunc = countTCPConnections(&tcpConnections)
+					ctx = httptrace.WithClientTrace(ctx, connections.clientTrace())
 				}
 
-				pingErr := entryPoint.ping(t, opts)
+				pingErr := entryPoint.ping(ctx, t, opts)
 
 				// Log the handshakes also when the ping fails after them.
 				mu.Lock()
@@ -257,8 +263,8 @@ func TestTLSKeyExchange(t *testing.T) {
 				if n := len(handshakes); n != 1 {
 					t.Fatalf("the client made %d TLS connections for one connect and ping, want 1", n)
 				}
-				if n := tcpConnections.Load(); useHTTP && n != 1 {
-					t.Fatalf("the HTTP transport of the client made %d TCP connections for one connect and ping, want 1", n)
+				if tcp, started := connections.tcp.Load(), connections.tls.Load(); useHTTP && (tcp != 1 || started != 1) {
+					t.Fatalf("the HTTP transport of the client made %d TCP connections and started %d TLS handshakes for one connect and ping, want 1 and 1", tcp, started)
 				}
 				if err := checkKeyExchange(handshakes[0], hybridSupport); err != nil {
 					t.Fatal(err)
@@ -268,21 +274,26 @@ func TestTLSKeyExchange(t *testing.T) {
 	})
 }
 
-// countTCPConnections returns a TransportFunc that counts the TCP connections
-// that the HTTP transport of the client dials. It keeps the transport of the
-// client, with its TLS configuration, and wraps only its DialContext, which
-// the transport uses for each connection, also for a connection with TLS.
-func countTCPConnections(n *atomic.Int64) func(*http.Transport) (http.RoundTripper, error) {
-	return func(rt *http.Transport) (http.RoundTripper, error) {
-		dial := rt.DialContext
-		if dial == nil || rt.DialTLSContext != nil {
-			return nil, errors.New("the test cannot count the TCP connections of the HTTP transport of the client: it has no DialContext, or it has a DialTLSContext")
-		}
-		rt.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-			n.Add(1)
-			return dial(ctx, network, addr)
-		}
-		return rt, nil
+// connectionTrace counts the TCP connections and the TLS handshakes that an
+// HTTP transport makes for the requests of a context with its clientTrace.
+type connectionTrace struct {
+	tcp atomic.Int64 // TCP connections that the dial completed
+	tls atomic.Int64 // TLS handshakes that the transport started
+}
+
+// clientTrace returns the trace for httptrace.WithClientTrace. A dial can try
+// more than one address, so only a dial with no error counts as a TCP
+// connection.
+func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
+	return &httptrace.ClientTrace{
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				c.tcp.Add(1)
+			}
+		},
+		TLSHandshakeStart: func() {
+			c.tls.Add(1)
+		},
 	}
 }
 
@@ -453,9 +464,9 @@ func describeConnectionError(err error, host, user, password string) string {
 	return redactConnectionError(err.Error(), host, user, password)
 }
 
-// redactConnectionError removes the host, the user, the password, URLs, the
-// names of ClickHouse Cloud hosts, IP addresses and every other word with a
-// dot from the message of an error. It removes the host in any letter case
+// redactConnectionError removes the host, the user, the password, every text
+// in double quotes, URLs, the names of ClickHouse Cloud hosts, IP addresses and
+// every other word with a dot from the message of an error. It removes the host in any letter case
 // and with no trailing dot. It removes the user only as a whole word, because
 // the built-in user default is also a part of words such as default_format.
 func redactConnectionError(msg, host, user, password string) string {
@@ -473,6 +484,7 @@ func redactConnectionError(msg, host, user, password string) string {
 			msg = word.ReplaceAllString(msg, "${1}<redacted>${2}")
 		}
 	}
+	msg = quotedText.ReplaceAllLiteralString(msg, `"<redacted>"`)
 	msg = urlText.ReplaceAllString(msg, "<redacted>")
 	msg = cloudHostName.ReplaceAllString(msg, "<redacted>")
 	msg = ipAddress.ReplaceAllString(msg, "<redacted>")
@@ -604,6 +616,13 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				msg:  `Post "https://other-host.example.net/a'b?u=admin'pw": Get "https://other-host.example.net/x?q=\"admin:pw2@corp\"&r=1": EOF`,
 				user: "default",
 				want: `Post "<redacted>": Get "<redacted>": EOF`,
+			},
+			{
+				// A Location header of a redirect that does not parse: Go quotes
+				// it in the error, and it can have no scheme.
+				msg:  `Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443/": failed to parse Location header "/x%zz?token=tok-secret": parse "/x%zz?token=tok-secret": invalid URL escape "%zz"`,
+				user: "default",
+				want: `Post "<redacted>": failed to parse Location header "<redacted>": parse "<redacted>": invalid URL escape "<redacted>"`,
 			},
 			{
 				// Names with a dot that are not the host: a certificate name, an
@@ -739,28 +758,60 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			require.ErrorContains(t, checkHybridSupport(goVersion, support, tls.X25519MLKEM768, nil), "does not describe", goVersion)
 		}
 	})
-	t.Run("countTCPConnections", func(t *testing.T) {
-		errDial := errors.New("dial")
-		var n atomic.Int64
-		rt := &http.Transport{DialContext: func(context.Context, string, string) (net.Conn, error) {
-			return nil, errDial
-		}}
-		got, err := countTCPConnections(&n)(rt)
+	t.Run("connectionTrace", func(t *testing.T) {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if _, err := io.WriteString(w, "Ok.\n"); err != nil {
+				t.Errorf("write: %v", err)
+			}
+		}))
+		defer server.Close()
+		closed, err := net.Listen("tcp", "127.0.0.1:0")
 		require.NoError(t, err)
-		require.Same(t, rt, got)
-		for range 2 {
-			_, err := rt.DialContext(context.Background(), "tcp", "127.0.0.1:1")
-			require.ErrorIs(t, err, errDial)
+		closedAddr := closed.Addr().String()
+		require.NoError(t, closed.Close())
+		// The same kind of transport as the client: its own DialContext and TLS
+		// configuration.
+		transport := &http.Transport{
+			DialContext:     (&net.Dialer{Timeout: 5 * time.Second}).DialContext,
+			TLSClientConfig: server.Client().Transport.(*http.Transport).TLSClientConfig.Clone(),
 		}
-		require.EqualValues(t, 2, n.Load())
-		// A transport with no DialContext, or with a TLS dial of its own, does
-		// not dial its TLS connections through DialContext.
-		for _, rt := range []*http.Transport{
-			{},
-			{DialContext: rt.DialContext, DialTLSContext: func(context.Context, string, string) (net.Conn, error) { return nil, errDial }},
+		defer transport.CloseIdleConnections()
+		get := func(ctx context.Context, url string) error {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+			require.NoError(t, err)
+			resp, err := transport.RoundTrip(req)
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+				return err
+			}
+			return resp.Body.Close()
+		}
+		for _, tt := range []struct {
+			name          string
+			urls          []string
+			wantTCP       int64
+			wantTLS       int64
+			wantDialError bool
+		}{
+			{"two requests on one connection", []string{server.URL, server.URL}, 1, 1, false},
+			{"plain HTTP to the TLS port", []string{"http://" + server.Listener.Addr().String()}, 1, 0, false},
+			{"refused", []string{"https://" + closedAddr}, 0, 0, true},
 		} {
-			_, err := countTCPConnections(&n)(rt)
-			require.ErrorContains(t, err, "cannot count")
+			transport.CloseIdleConnections()
+			var c connectionTrace
+			ctx := httptrace.WithClientTrace(context.Background(), c.clientTrace())
+			for _, url := range tt.urls {
+				err := get(ctx, url)
+				if tt.wantDialError {
+					require.Error(t, err, tt.name)
+				} else {
+					require.NoError(t, err, tt.name)
+				}
+			}
+			require.Equal(t, tt.wantTCP, c.tcp.Load(), tt.name)
+			require.Equal(t, tt.wantTLS, c.tls.Load(), tt.name)
 		}
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
