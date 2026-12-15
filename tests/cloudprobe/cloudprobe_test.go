@@ -1,0 +1,741 @@
+// Package cloudprobe measures where the time of a short integration test goes on
+// ClickHouse Cloud: the round-trip time, and the time of CREATE TABLE, INSERT, SELECT and
+// DROP TABLE with the settings of the test helpers and with each setting off. It reads the
+// server time of each query from system.query_log.
+//
+// It is a measurement for https://github.com/ClickHouse/clickhouse-go/issues/2343, not for
+// merge. It runs only against an external server (CLICKHOUSE_USE_DOCKER=false). It logs only
+// aggregated numbers: no host name and no credentials, because the CI logs are public.
+package cloudprobe
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"net"
+	"sort"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/ClickHouse/clickhouse-go/v2"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
+	clickhouse_tests "github.com/ClickHouse/clickhouse-go/v2/tests"
+)
+
+const (
+	// iterations is the number of CREATE TABLE, INSERT, SELECT, DROP TABLE cycles for each
+	// settings case and protocol.
+	iterations = 10
+	// connectRepeats is the number of new connections for the connect times.
+	connectRepeats = 5
+	// selectOneRepeats is the number of `SELECT 1` queries on one connection.
+	selectOneRepeats = 20
+	queryTimeout     = 2 * time.Minute
+
+	// The Go 1.26 job of run 49557043317 (UTC).
+	earlierJobStart = "2026-12-15 13:58:31"
+	earlierJobEnd   = "2026-12-15 14:17:27"
+)
+
+type target struct {
+	host        string
+	username    string
+	password    string
+	useSSL      bool
+	nativePort  int
+	httpPort    int
+	dialTimeout time.Duration
+	cloud       bool
+}
+
+func loadTarget(t *testing.T) target {
+	t.Helper()
+	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	if err != nil {
+		t.Fatalf("parse CLICKHOUSE_USE_SSL: %v", err)
+	}
+	port := func(name, fallback string) int {
+		p, err := strconv.Atoi(clickhouse_tests.GetEnv(name, fallback))
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		return p
+	}
+	tg := target{
+		host:       clickhouse_tests.GetEnv("CLICKHOUSE_HOST", "localhost"),
+		username:   clickhouse_tests.GetEnv("CLICKHOUSE_USERNAME", "default"),
+		password:   clickhouse_tests.GetEnv("CLICKHOUSE_PASSWORD", ""),
+		useSSL:     useSSL,
+		nativePort: port("CLICKHOUSE_PORT", "9000"),
+		httpPort:   port("CLICKHOUSE_HTTP_PORT", "8123"),
+		cloud:      clickhouse_tests.CloudClickHouse,
+	}
+	if useSSL {
+		tg.nativePort = port("CLICKHOUSE_SSL_PORT", "9440")
+		tg.httpPort = port("CLICKHOUSE_HTTPS_PORT", "8443")
+	}
+	tg.dialTimeout = time.Duration(port("CLICKHOUSE_DIAL_TIMEOUT", "10")) * time.Second
+	return tg
+}
+
+// redact removes the host name and the password from a text before it goes to the log.
+func (tg target) redact(s string) string {
+	if tg.host != "" {
+		s = strings.ReplaceAll(s, tg.host, "<host>")
+	}
+	if tg.password != "" {
+		s = strings.ReplaceAll(s, tg.password, "<password>")
+	}
+	return s
+}
+
+func (tg target) errorf(t *testing.T, format string, err error) {
+	t.Helper()
+	t.Errorf(format, tg.redact(err.Error()))
+}
+
+func (tg target) fatalf(t *testing.T, format string, err error) {
+	t.Helper()
+	t.Fatalf(format, tg.redact(err.Error()))
+}
+
+func (tg target) port(protocol clickhouse.Protocol) int {
+	if protocol == clickhouse.HTTP {
+		return tg.httpPort
+	}
+	return tg.nativePort
+}
+
+// open opens a connection, and closes it when the test ends.
+func (tg target) open(t *testing.T, protocol clickhouse.Protocol, database string, settings clickhouse.Settings) driver.Conn {
+	t.Helper()
+	conn, err := tg.openConn(protocol, database, settings)
+	if err != nil {
+		tg.fatalf(t, "open a connection: %s", err)
+	}
+	t.Cleanup(func() {
+		if err := conn.Close(); err != nil {
+			t.Logf("close a connection: %s", tg.redact(err.Error()))
+		}
+	})
+	return conn
+}
+
+func (tg target) openConn(protocol clickhouse.Protocol, database string, settings clickhouse.Settings) (driver.Conn, error) {
+	var tlsConfig *tls.Config
+	if tg.useSSL {
+		tlsConfig = &tls.Config{}
+	}
+	return clickhouse.Open(&clickhouse.Options{
+		Protocol: protocol,
+		Addr:     []string{net.JoinHostPort(tg.host, strconv.Itoa(tg.port(protocol)))},
+		Auth: clickhouse.Auth{
+			Database: database,
+			Username: tg.username,
+			Password: tg.password,
+		},
+		Settings:    settings,
+		TLS:         tlsConfig,
+		DialTimeout: tg.dialTimeout,
+		Compression: &clickhouse.Compression{
+			Method: clickhouse.CompressionLZ4,
+		},
+		// One connection for all queries, so that the cycle times do not include a new
+		// connection.
+		MaxOpenConns:    1,
+		MaxIdleConns:    1,
+		ConnMaxLifetime: time.Hour,
+	})
+}
+
+// jobSettings are the settings of the test helpers (tests/utils.go) in the `Tests cloud`
+// job, which sets CLICKHOUSE_QUORUM_INSERT=2.
+func jobSettings() clickhouse.Settings {
+	return clickhouse.Settings{
+		"database_replicated_enforce_synchronous_settings": 1,
+		"insert_quorum":                 2,
+		"insert_quorum_parallel":        0,
+		"select_sequential_consistency": 1,
+		"async_insert":                  0,
+	}
+}
+
+type settingsCase struct {
+	name     string
+	settings clickhouse.Settings
+}
+
+func settingsCases() []settingsCase {
+	with := func(changes clickhouse.Settings) clickhouse.Settings {
+		s := jobSettings()
+		for k, v := range changes {
+			s[k] = v
+		}
+		return s
+	}
+	return []settingsCase{
+		{name: "job settings", settings: jobSettings()},
+		{name: "insert_quorum=1", settings: with(clickhouse.Settings{"insert_quorum": 1})},
+		{name: "select_sequential_consistency=0", settings: with(clickhouse.Settings{"select_sequential_consistency": 0})},
+		{name: "database_replicated_enforce_synchronous_settings=0", settings: with(clickhouse.Settings{"database_replicated_enforce_synchronous_settings": 0})},
+		{name: "all three off", settings: with(clickhouse.Settings{
+			"insert_quorum":                                    1,
+			"select_sequential_consistency":                    0,
+			"database_replicated_enforce_synchronous_settings": 0,
+		})},
+		{name: "only async_insert=0", settings: clickhouse.Settings{"async_insert": 0}},
+	}
+}
+
+var protocols = []clickhouse.Protocol{clickhouse.Native, clickhouse.HTTP}
+
+type sample struct {
+	group    string
+	protocol clickhouse.Protocol
+	kind     string
+	queryID  string
+	client   time.Duration
+}
+
+// recorder gives each query its own query_id and records the client time of the queries
+// that succeed. A nil recorder runs the queries without recording them (warm-up).
+type recorder struct {
+	prefix  string
+	seq     int
+	samples []sample
+}
+
+func (r *recorder) timed(group string, protocol clickhouse.Protocol, kind string, fn func(ctx context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	defer cancel()
+	if r == nil {
+		return fn(ctx)
+	}
+	r.seq++
+	id := fmt.Sprintf("%s-%d", r.prefix, r.seq)
+	ctx = clickhouse.Context(ctx, clickhouse.WithQueryID(id))
+	start := time.Now()
+	if err := fn(ctx); err != nil {
+		return err
+	}
+	r.samples = append(r.samples, sample{group: group, protocol: protocol, kind: kind, queryID: id, client: time.Since(start)})
+	return nil
+}
+
+// cycle runs the queries of a short test: CREATE TABLE, a one-row INSERT, SELECT and DROP
+// TABLE. It returns the number of rows that the SELECT read.
+func cycle(r *recorder, group string, protocol clickhouse.Protocol, conn driver.Conn, table string) (rows int, err error) {
+	create := fmt.Sprintf("CREATE TABLE %s (id UInt64, s String) ENGINE = MergeTree ORDER BY id", table)
+	if err := r.timed(group, protocol, "CREATE TABLE", func(ctx context.Context) error {
+		return conn.Exec(ctx, create)
+	}); err != nil {
+		return 0, fmt.Errorf("create table: %w", err)
+	}
+	defer func() {
+		if err == nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		defer cancel()
+		if dropErr := conn.Exec(ctx, "DROP TABLE IF EXISTS "+table); dropErr != nil {
+			err = fmt.Errorf("%w; drop table after the error: %v", err, dropErr)
+		}
+	}()
+	if err := r.timed(group, protocol, "INSERT", func(ctx context.Context) error {
+		batch, err := conn.PrepareBatch(ctx, "INSERT INTO "+table+" (id, s)")
+		if err != nil {
+			return err
+		}
+		if err := batch.Append(uint64(1), "a"); err != nil {
+			if abortErr := batch.Abort(); abortErr != nil {
+				return fmt.Errorf("%w; abort: %v", err, abortErr)
+			}
+			return err
+		}
+		return batch.Send()
+	}); err != nil {
+		return 0, fmt.Errorf("insert: %w", err)
+	}
+	if err := r.timed(group, protocol, "SELECT", func(ctx context.Context) error {
+		res, err := conn.Query(ctx, "SELECT id, s FROM "+table)
+		if err != nil {
+			return err
+		}
+		for res.Next() {
+			rows++
+		}
+		if err := res.Err(); err != nil {
+			return err
+		}
+		return res.Close()
+	}); err != nil {
+		return 0, fmt.Errorf("select: %w", err)
+	}
+	if err := r.timed(group, protocol, "DROP TABLE", func(ctx context.Context) error {
+		return conn.Exec(ctx, "DROP TABLE "+table)
+	}); err != nil {
+		return rows, fmt.Errorf("drop table: %w", err)
+	}
+	return rows, nil
+}
+
+type serverTime struct {
+	durationMS    float64
+	keeperOps     float64
+	keeperWaitMS  float64
+	exceptionCode int32
+}
+
+// serverTimes reads the server time of the queries of r from system.query_log. It flushes
+// the logs and waits until the log has all the queries, or until it stops waiting. An HTTP
+// batch sends DESCRIBE TABLE and INSERT with the same query_id, so the server time of a
+// query_id is the sum of its queries.
+func serverTimes(t *testing.T, tg target, conn driver.Conn, r *recorder) map[string]serverTime {
+	t.Helper()
+	flush, source := "SYSTEM FLUSH LOGS", "system.query_log"
+	if tg.cloud {
+		flush, source = "SYSTEM FLUSH LOGS ON CLUSTER 'default'", "clusterAllReplicas('default', system.query_log)"
+	}
+	query := fmt.Sprintf(`
+		SELECT
+			query_id,
+			toFloat64(sum(query_duration_ms)),
+			toFloat64(sum(ProfileEvents['ZooKeeperTransactions'])),
+			toFloat64(sum(ProfileEvents['ZooKeeperWaitMicroseconds'])) / 1000,
+			max(exception_code)
+		FROM %s
+		WHERE event_date >= yesterday()
+		  AND startsWith(query_id, ?)
+		  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+		  AND is_initial_query
+		GROUP BY query_id`, source)
+	times := map[string]serverTime{}
+	for attempt := 0; attempt < 12; attempt++ {
+		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		err := func() error {
+			if err := conn.Exec(ctx, flush); err != nil {
+				return fmt.Errorf("flush logs: %w", err)
+			}
+			rows, err := conn.Query(ctx, query, r.prefix+"-")
+			if err != nil {
+				return fmt.Errorf("read the query log: %w", err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var (
+					id string
+					st serverTime
+				)
+				if err := rows.Scan(&id, &st.durationMS, &st.keeperOps, &st.keeperWaitMS, &st.exceptionCode); err != nil {
+					return fmt.Errorf("scan the query log: %w", err)
+				}
+				times[id] = st
+			}
+			return rows.Err()
+		}()
+		cancel()
+		if err != nil {
+			tg.errorf(t, "server times: %s", err)
+			return times
+		}
+		if len(times) >= len(r.samples) {
+			return times
+		}
+		time.Sleep(5 * time.Second)
+	}
+	return times
+}
+
+func ms(d time.Duration) float64 {
+	return float64(d.Microseconds()) / 1000
+}
+
+// quantile returns the q quantile (nearest rank) of values, or -1 for no values.
+func quantile(values []float64, q float64) float64 {
+	if len(values) == 0 {
+		return -1
+	}
+	s := append([]float64(nil), values...)
+	sort.Float64s(s)
+	i := int(q*float64(len(s))+0.5) - 1
+	if i < 0 {
+		i = 0
+	}
+	if i >= len(s) {
+		i = len(s) - 1
+	}
+	return s[i]
+}
+
+func fmtMS(v float64) string {
+	if v < 0 {
+		return "n/a"
+	}
+	return strconv.FormatFloat(v, 'f', 1, 64)
+}
+
+type key struct {
+	group    string
+	protocol clickhouse.Protocol
+	kind     string
+}
+
+type stats struct {
+	client, server, overhead, keeperOps, keeperWait []float64
+	missing                                         int
+}
+
+func collect(samples []sample, times map[string]serverTime) map[key]*stats {
+	out := map[key]*stats{}
+	for _, s := range samples {
+		k := key{group: s.group, protocol: s.protocol, kind: s.kind}
+		st, ok := out[k]
+		if !ok {
+			st = &stats{}
+			out[k] = st
+		}
+		st.client = append(st.client, ms(s.client))
+		srv, ok := times[s.queryID]
+		if !ok {
+			st.missing++
+			continue
+		}
+		st.server = append(st.server, srv.durationMS)
+		st.overhead = append(st.overhead, ms(s.client)-srv.durationMS)
+		st.keeperOps = append(st.keeperOps, srv.keeperOps)
+		st.keeperWait = append(st.keeperWait, srv.keeperWaitMS)
+	}
+	return out
+}
+
+type connectTimes struct {
+	tcp, tlsHandshake, firstPing, ping []float64
+}
+
+// measureConnect measures a TCP connect and a TLS handshake alone, then a new driver
+// connection up to its first ping (TCP, TLS, hello and ping), then a ping on an open
+// connection.
+func measureConnect(t *testing.T, tg target, protocol clickhouse.Protocol) connectTimes {
+	t.Helper()
+	var ct connectTimes
+	addr := net.JoinHostPort(tg.host, strconv.Itoa(tg.port(protocol)))
+	for i := 0; i < connectRepeats; i++ {
+		err := func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+			defer cancel()
+			dialer := net.Dialer{Timeout: tg.dialTimeout}
+			start := time.Now()
+			c, err := dialer.DialContext(ctx, "tcp", addr)
+			if err != nil {
+				return fmt.Errorf("tcp connect: %w", err)
+			}
+			ct.tcp = append(ct.tcp, ms(time.Since(start)))
+			if tg.useSSL {
+				tc := tls.Client(c, &tls.Config{ServerName: tg.host})
+				start = time.Now()
+				if err := tc.HandshakeContext(ctx); err != nil {
+					return errorsJoin(fmt.Errorf("tls handshake: %w", err), c.Close())
+				}
+				ct.tlsHandshake = append(ct.tlsHandshake, ms(time.Since(start)))
+			}
+			return c.Close()
+		}()
+		if err != nil {
+			tg.errorf(t, "connect: %s", err)
+		}
+
+		conn, err := tg.openConn(protocol, "default", clickhouse.Settings{"async_insert": 0})
+		if err != nil {
+			tg.errorf(t, "open a connection: %s", err)
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		start := time.Now()
+		if err := conn.Ping(ctx); err != nil {
+			cancel()
+			tg.errorf(t, "first ping: %s", err)
+			if err := conn.Close(); err != nil {
+				tg.errorf(t, "close: %s", err)
+			}
+			continue
+		}
+		ct.firstPing = append(ct.firstPing, ms(time.Since(start)))
+		start = time.Now()
+		if err := conn.Ping(ctx); err != nil {
+			tg.errorf(t, "ping: %s", err)
+		} else {
+			ct.ping = append(ct.ping, ms(time.Since(start)))
+		}
+		cancel()
+		if err := conn.Close(); err != nil {
+			tg.errorf(t, "close: %s", err)
+		}
+	}
+	return ct
+}
+
+func errorsJoin(err, closeErr error) error {
+	if closeErr != nil {
+		return fmt.Errorf("%w; close: %v", err, closeErr)
+	}
+	return err
+}
+
+func TestCloudProbe(t *testing.T) {
+	if clickhouse_tests.GetEnv("CLICKHOUSE_USE_DOCKER", "true") != "false" {
+		t.Skip("the probe runs only against an external server (CLICKHOUSE_USE_DOCKER=false)")
+	}
+	tg := loadTarget(t)
+	runID := uuid.NewString()[:8]
+	rec := &recorder{prefix: "cloudprobe-" + runID}
+	var report strings.Builder
+
+	admin := tg.open(t, clickhouse.Native, "default", clickhouse.Settings{"async_insert": 0})
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		var version string
+		if err := admin.QueryRow(ctx, "SELECT version()").Scan(&version); err != nil {
+			cancel()
+			tg.fatalf(t, "server version: %s", err)
+		}
+		replicas := uint64(1)
+		if tg.cloud {
+			if err := admin.QueryRow(ctx, "SELECT count() FROM clusterAllReplicas('default', system.one)").Scan(&replicas); err != nil {
+				tg.errorf(t, "replica count: %s", err)
+			}
+		}
+		cancel()
+		fmt.Fprintf(&report, "Server %s, %d replicas, TLS %t, Cloud %t, %d iterations.\n", version, replicas, tg.useSSL, tg.cloud, iterations)
+	}
+
+	// The probe database is created as the test helpers create the test databases.
+	database := fmt.Sprintf("clickhouse-go-cloudprobe-%s-%d", runID, time.Now().UnixMilli())
+	{
+		creator := tg.open(t, clickhouse.Native, "default", jobSettings())
+		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		err := creator.Exec(ctx, fmt.Sprintf("CREATE DATABASE `%s`", database))
+		cancel()
+		if err != nil {
+			tg.fatalf(t, "create the probe database: %s", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+			defer cancel()
+			if err := creator.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)); err != nil {
+				t.Logf("drop the probe database: %s", tg.redact(err.Error()))
+			}
+		})
+	}
+
+	// Round trip: connect times, and `SELECT 1` on one connection.
+	report.WriteString("\n### Round trip (ms, p50 / p90)\n\n")
+	report.WriteString("| protocol | TCP connect | TLS handshake | new connection to first ping | ping on an open connection |\n")
+	report.WriteString("|---|---|---|---|---|\n")
+	for _, protocol := range protocols {
+		ct := measureConnect(t, tg, protocol)
+		fmt.Fprintf(&report, "| %s | %s / %s | %s / %s | %s / %s | %s / %s |\n", protocol,
+			fmtMS(quantile(ct.tcp, 0.5)), fmtMS(quantile(ct.tcp, 0.9)),
+			fmtMS(quantile(ct.tlsHandshake, 0.5)), fmtMS(quantile(ct.tlsHandshake, 0.9)),
+			fmtMS(quantile(ct.firstPing, 0.5)), fmtMS(quantile(ct.firstPing, 0.9)),
+			fmtMS(quantile(ct.ping, 0.5)), fmtMS(quantile(ct.ping, 0.9)))
+
+		conn := tg.open(t, protocol, "default", clickhouse.Settings{"async_insert": 0})
+		for i := 0; i < selectOneRepeats; i++ {
+			if err := rec.timed("round trip", protocol, "SELECT 1", func(ctx context.Context) error {
+				var one uint8
+				return conn.QueryRow(ctx, "SELECT 1").Scan(&one)
+			}); err != nil {
+				tg.errorf(t, "SELECT 1: %s", err)
+			}
+		}
+	}
+
+	// The cycles. One connection for each settings case and protocol. The cases and the
+	// protocols take turns in each iteration, so that a change of the service load during
+	// the run affects all of them alike.
+	cases := settingsCases()
+	conns := map[string]driver.Conn{}
+	connKey := func(c int, protocol clickhouse.Protocol) string { return fmt.Sprintf("%d-%s", c, protocol) }
+	for c, sc := range cases {
+		for _, protocol := range protocols {
+			conn := tg.open(t, protocol, database, sc.settings)
+			conns[connKey(c, protocol)] = conn
+			// Warm-up cycle, not recorded.
+			if _, err := cycle(nil, sc.name, protocol, conn, fmt.Sprintf("warmup_%d_%s", c, protocol)); err != nil {
+				tg.errorf(t, "warm-up: %s", err)
+			}
+		}
+	}
+	{
+		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		var dbEngine string
+		if err := admin.QueryRow(ctx, "SELECT engine FROM system.databases WHERE name = ?", database).Scan(&dbEngine); err != nil {
+			tg.errorf(t, "database engine: %s", err)
+		}
+		cancel()
+		fmt.Fprintf(&report, "\nProbe database engine: %s.\n", dbEngine)
+	}
+
+	wrongRows := map[key]int{}
+	errorCount := map[key]int{}
+	for i := 0; i < iterations; i++ {
+		for c, sc := range cases {
+			for _, protocol := range protocols {
+				k := key{group: sc.name, protocol: protocol}
+				table := fmt.Sprintf("probe_%d_%s_%d", c, protocol, i)
+				rows, err := cycle(rec, sc.name, protocol, conns[connKey(c, protocol)], table)
+				if err != nil {
+					errorCount[k]++
+					t.Logf("%s, %s, iteration %d: %s", sc.name, protocol, i, tg.redact(err.Error()))
+					continue
+				}
+				if rows != 1 {
+					wrongRows[k]++
+				}
+			}
+		}
+	}
+
+	times := serverTimes(t, tg, admin, rec)
+	all := collect(rec.samples, times)
+	missing := 0
+	for _, st := range all {
+		missing += st.missing
+	}
+	fmt.Fprintf(&report, "\nQueries: %d recorded, %d found in system.query_log.\n", len(rec.samples), len(rec.samples)-missing)
+
+	report.WriteString("\n### `SELECT 1` on one connection (ms, p50 / p90)\n\n")
+	report.WriteString("| protocol | client | server | client - server |\n|---|---|---|---|\n")
+	for _, protocol := range protocols {
+		if st := all[key{group: "round trip", protocol: protocol, kind: "SELECT 1"}]; st != nil {
+			fmt.Fprintf(&report, "| %s | %s / %s | %s / %s | %s / %s |\n", protocol,
+				fmtMS(quantile(st.client, 0.5)), fmtMS(quantile(st.client, 0.9)),
+				fmtMS(quantile(st.server, 0.5)), fmtMS(quantile(st.server, 0.9)),
+				fmtMS(quantile(st.overhead, 0.5)), fmtMS(quantile(st.overhead, 0.9)))
+		}
+	}
+
+	kinds := []string{"CREATE TABLE", "INSERT", "SELECT", "DROP TABLE"}
+	report.WriteString("\n### Each query of a cycle (ms, p50 / p90)\n\n")
+	report.WriteString("An HTTP INSERT is 2 requests (DESCRIBE TABLE, then INSERT): its server time is the sum of both.\n\n")
+	report.WriteString("| settings | protocol | query | client | server | client - server | Keeper operations p50 | Keeper wait p50 (ms) |\n")
+	report.WriteString("|---|---|---|---|---|---|---|---|\n")
+	for _, sc := range cases {
+		for _, protocol := range protocols {
+			for _, kind := range kinds {
+				st := all[key{group: sc.name, protocol: protocol, kind: kind}]
+				if st == nil {
+					continue
+				}
+				fmt.Fprintf(&report, "| %s | %s | %s | %s / %s | %s / %s | %s / %s | %s | %s |\n", sc.name, protocol, kind,
+					fmtMS(quantile(st.client, 0.5)), fmtMS(quantile(st.client, 0.9)),
+					fmtMS(quantile(st.server, 0.5)), fmtMS(quantile(st.server, 0.9)),
+					fmtMS(quantile(st.overhead, 0.5)), fmtMS(quantile(st.overhead, 0.9)),
+					fmtMS(quantile(st.keeperOps, 0.5)), fmtMS(quantile(st.keeperWait, 0.5)))
+			}
+		}
+	}
+
+	report.WriteString("\n### A whole cycle: sum of the p50 of its 4 queries (ms)\n\n")
+	report.WriteString("| settings | protocol | client | server | cycles that read no row or more than 1 row | failed cycles |\n")
+	report.WriteString("|---|---|---|---|---|---|\n")
+	for _, sc := range cases {
+		for _, protocol := range protocols {
+			var client, server float64
+			for _, kind := range kinds {
+				if st := all[key{group: sc.name, protocol: protocol, kind: kind}]; st != nil {
+					client += quantile(st.client, 0.5)
+					server += quantile(st.server, 0.5)
+				}
+			}
+			k := key{group: sc.name, protocol: protocol}
+			fmt.Fprintf(&report, "| %s | %s | %s | %s | %d | %d |\n", sc.name, protocol, fmtMS(client), fmtMS(server), wrongRows[k], errorCount[k])
+		}
+	}
+
+	report.WriteString(earlierJobReport(t, tg, admin))
+
+	t.Log("\n" + report.String())
+
+	failed := 0
+	for _, n := range errorCount {
+		failed += n
+	}
+	if failed > 0 {
+		t.Errorf("%d cycles failed (see the log)", failed)
+	}
+}
+
+// earlierJobReport reads the server time of the queries of an earlier `Tests cloud` job from
+// system.query_log, by query kind and by test package.
+func earlierJobReport(t *testing.T, tg target, conn driver.Conn) string {
+	t.Helper()
+	var report strings.Builder
+	source := "system.query_log"
+	if tg.cloud {
+		source = "clusterAllReplicas('default', system.query_log)"
+	}
+	where := fmt.Sprintf(`
+		WHERE event_date = toDate('%s')
+		  AND event_time BETWEEN '%s' AND '%s'
+		  AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
+		  AND is_initial_query
+		  AND (client_name ILIKE '%%clickhouse-go%%' OR http_user_agent ILIKE '%%clickhouse-go%%')`,
+		earlierJobStart[:10], earlierJobStart, earlierJobEnd)
+	queries := []struct{ title, groupBy string }{
+		{
+			title: "by query kind",
+			groupBy: `multiIf(query ILIKE 'CREATE TABLE%', 'CREATE TABLE', query ILIKE 'DROP TABLE%', 'DROP TABLE',
+				query ILIKE 'INSERT%', 'INSERT', query ILIKE 'SELECT%', 'SELECT', query_kind)`,
+		},
+		{
+			title:   "by test package (test database)",
+			groupBy: `extract(current_database, '^clickhouse-go-([a-z]+)-')`,
+		},
+	}
+	fmt.Fprintf(&report, "\n### Server time of the Go 1.26 job of run 49557043317 (%s to %s UTC)\n", earlierJobStart, earlierJobEnd)
+	for _, q := range queries {
+		query := fmt.Sprintf(`
+			SELECT
+				%s AS name,
+				count() AS queries,
+				toFloat64(round(quantile(0.5)(query_duration_ms))) AS p50_ms,
+				toFloat64(round(quantile(0.9)(query_duration_ms))) AS p90_ms,
+				toFloat64(round(sum(query_duration_ms) / 1000)) AS total_s
+			FROM %s
+			%s
+			GROUP BY name
+			ORDER BY total_s DESC`, q.groupBy, source, where)
+		fmt.Fprintf(&report, "\n%s:\n\n| name | queries | p50 ms | p90 ms | total s |\n|---|---|---|---|---|\n", q.title)
+		err := func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+			defer cancel()
+			rows, err := conn.Query(ctx, query)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var (
+					name               string
+					count              uint64
+					p50, p90, totalSec float64
+				)
+				if err := rows.Scan(&name, &count, &p50, &p90, &totalSec); err != nil {
+					return err
+				}
+				fmt.Fprintf(&report, "| %s | %d | %.0f | %.0f | %.0f |\n", name, count, p50, p90, totalSec)
+			}
+			return rows.Err()
+		}()
+		if err != nil {
+			t.Logf("earlier job, %s: %s", q.title, tg.redact(err.Error()))
+			fmt.Fprintf(&report, "(the query failed: see the log)\n")
+		}
+	}
+	return report.String()
+}

@@ -71,8 +71,10 @@ jobs:
           CLICKHOUSE_JWT: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_JWT_DESERT_VM_43_PROD }}
           TESTCONTAINERS_RYUK_DISABLED: "true"
           GOTOOLCHAIN: "local"
+        # DO NOT MERGE: measurement for #2343. Run only the probe package, so that the rest of
+        # the suite adds no load and no noise.
         run: |
-          CLICKHOUSE_DIAL_TIMEOUT=20 CLICKHOUSE_TEST_TIMEOUT=1200s CLICKHOUSE_QUORUM_INSERT=2 make test
+          CLICKHOUSE_DIAL_TIMEOUT=20 go test -v -count=1 -timeout 30m ./tests/cloudprobe
 
   remove-label:
     # Lets a maintainer run the Cloud tests again by adding the label again.
