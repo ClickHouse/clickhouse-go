@@ -1847,13 +1847,18 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		if value != now || set != nowSet {
 			t.Error("the GODEBUG variable of the process is not the one that the process got at its start")
 		}
-		if _, err := os.Stat("/proc/self/environ"); err != nil {
-			t.Log("no /proc/self/environ: execGODEBUG gives the variable as it is now")
+		if _, err := os.ReadFile("/proc/self/environ"); err != nil {
+			t.Log("/proc/self/environ cannot be read: execGODEBUG gives the variable as it is now")
 			return
 		}
-		// A change of the variable does not change what execGODEBUG returns. A
-		// key that Go does not know has no effect.
-		t.Setenv("GODEBUG", "polyglotunknownsetting=1")
+		// A change of the variable does not change what execGODEBUG returns.
+		// The change adds a key that Go does not know to the settings that the
+		// process has, so it changes no setting.
+		changedValue := "polyglotunknownsetting=1"
+		if now != "" {
+			changedValue = now + "," + changedValue
+		}
+		t.Setenv("GODEBUG", changedValue)
 		if changed, changedSet := execGODEBUG(); changed != value || changedSet != set {
 			t.Error("execGODEBUG returns the GODEBUG variable as it is now, not as the process got it at its start")
 		}
