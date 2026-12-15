@@ -64,8 +64,27 @@ var goHybridSupport = []struct {
 
 // startGODEBUG is the GODEBUG variable of the process at its start. It is read
 // when the package starts, before TestMain makes the setup connections of
-// Runtime through the client.
-var startGODEBUG, startGODEBUGSet = os.LookupEnv("GODEBUG")
+// Runtime through the client, with execGODEBUG.
+var startGODEBUG, startGODEBUGSet = execGODEBUG()
+
+// execGODEBUG returns the GODEBUG variable that the process got at its exec.
+// On Linux, it reads /proc/self/environ, which a change of the variable does
+// not change: so a change that the client makes in the init function of one of
+// its packages, which runs before this package starts, is a change too. Where
+// /proc/self/environ cannot be read, it returns the variable as it is now.
+func execGODEBUG() (string, bool) {
+	environ, err := os.ReadFile("/proc/self/environ")
+	if err != nil {
+		return os.LookupEnv("GODEBUG")
+	}
+	// The first entry counts, as for os.LookupEnv.
+	for _, entry := range strings.Split(string(environ), "\x00") {
+		if value, ok := strings.CutPrefix(entry, "GODEBUG="); ok {
+			return value, true
+		}
+	}
+	return "", false
+}
 
 // lateConnectionWindow is the time that the test waits after the ping before
 // it counts the connections, so that it also sees a connection that the client
@@ -241,14 +260,17 @@ func TestTLSKeyExchange(t *testing.T) {
 				// the callback fails, for example with classical groups, or that
 				// changes the configuration or the options after it, fails. A
 				// client that tries again only after an alert of the server is not
-				// seen here.
+				// seen here, except over HTTPS: there, a trace of the context of
+				// each of these connects must count one TCP connection and one TLS
+				// handshake, as for the connect below.
 				type rejectedConnect struct {
-					callback string
-					tls      *tls.Config
-					settings map[string]any
-					opts     *clickhouse.Options
-					options  map[string]any
-					calls    atomic.Int64
+					callback    string
+					tls         *tls.Config
+					settings    map[string]any
+					opts        *clickhouse.Options
+					options     map[string]any
+					calls       atomic.Int64
+					connections connectionTrace
 				}
 				var rejected []*rejectedConnect
 				for _, callback := range []string{"VerifyPeerCertificate", "VerifyConnection"} {
@@ -271,6 +293,9 @@ func TestTLSKeyExchange(t *testing.T) {
 					reject.settings = tlsSettings(opts.TLS)
 					reject.options = optionSettings(opts)
 					ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+					if useHTTP {
+						ctx = httptrace.WithClientTrace(ctx, reject.connections.clientTrace())
+					}
 					err := entryPoint.ping(ctx, t, opts)
 					cancel()
 					switch {
@@ -324,6 +349,9 @@ func TestTLSKeyExchange(t *testing.T) {
 					}
 					if changed := changedSettings(reject.options, optionSettings(reject.opts)); len(changed) > 0 {
 						t.Errorf("after the connect that the %s rejects, the client changed the options of the test: %s", reject.callback, strings.Join(changed, ", "))
+					}
+					if tcp, started := reject.connections.tcp.Load(), reject.connections.tls.Load(); useHTTP && (tcp != 1 || started != 1) {
+						t.Errorf("for the connect that the %s rejects, the HTTP transport of the client made %d TCP connections and started %d TLS handshakes, want 1 and 1", reject.callback, tcp, started)
 					}
 				}
 
@@ -459,9 +487,11 @@ func (r *handshakeRecorder) handshakes() []tls.ConnectionState {
 // copies, element by element and also the lists and maps in them, so a change
 // in place, such as a new order of a list or a new entry of a map, is a change.
 // A certificate pool is a copy made with CertPool.Clone, so a certificate that
-// is added to the pool is a change. Another pointer is given by its address,
-// and a function by the address of its code: a field that is set or cleared, or
-// that gets another pointer or function, is a change. Another closure of the
+// is added to the pool is a change. Another pointer is given by its address and
+// by the value that it points to (for a struct, its exported fields, in the same
+// way), so a change in place through the pointer is a change too. A function is
+// given by the address of its code: a field that is set or cleared, or that gets
+// another pointer or function, is a change. Another closure of the
 // same function literal is not. An interface is given by its dynamic value: a
 // value that holds a function, such as a struct with a function field, always
 // counts as changed, and so does a function in an element of a list or a map,
@@ -476,8 +506,9 @@ func tlsSettings(c *tls.Config) map[string]any {
 // factory of the options: DialContext and DialStrategy for the native
 // protocol, TransportFunc and HTTPProxyURL for HTTP. A client that sets or
 // replaces one of them in the options of the caller changes each later
-// connection that the caller makes with the options. The TLS configuration is
-// given by its address, and tlsSettings gives its fields.
+// connection that the caller makes with the options. A change in place behind a
+// pointer of the options, such as the compression method in Compression, is a
+// change too.
 func optionSettings(o *clickhouse.Options) map[string]any {
 	return exportedSettings(reflect.ValueOf(o).Elem())
 }
@@ -485,10 +516,17 @@ func optionSettings(o *clickhouse.Options) map[string]any {
 // exportedSettings returns each exported field of a struct, by name, with
 // settingValue.
 func exportedSettings(v reflect.Value) map[string]any {
+	return exportedSettingsOf(v, map[uintptr]bool{})
+}
+
+// exportedSettingsOf is exportedSettings. seen holds the pointers that the
+// fields of v are behind, so that a pointer back to one of them ends the
+// copy.
+func exportedSettingsOf(v reflect.Value, seen map[uintptr]bool) map[string]any {
 	settings := map[string]any{}
 	for i := 0; i < v.NumField(); i++ {
 		if field := v.Type().Field(i); field.IsExported() {
-			settings[field.Name] = settingValue(v.Field(i))
+			settings[field.Name] = settingValue(v.Field(i), seen)
 		}
 	}
 	return settings
@@ -503,8 +541,15 @@ type certPoolSetting struct {
 // certPoolType is the type of a certificate pool field.
 var certPoolType = reflect.TypeFor[*x509.CertPool]()
 
+// pointerSetting is the value of a pointer in tlsSettings and optionSettings:
+// its address, and the value that it points to.
+type pointerSetting struct {
+	address uintptr
+	value   any
+}
+
 // settingValue returns the value of a field for tlsSettings and optionSettings.
-func settingValue(v reflect.Value) any {
+func settingValue(v reflect.Value, seen map[uintptr]bool) any {
 	switch v.Kind() {
 	case reflect.Pointer:
 		if v.Type() == certPoolType {
@@ -513,14 +558,26 @@ func settingValue(v reflect.Value) any {
 			}
 			return certPoolSetting{pool: v.Interface().(*x509.CertPool).Clone()}
 		}
-		return v.Pointer()
+		if v.IsNil() {
+			return pointerSetting{}
+		}
+		address := v.Pointer()
+		if seen[address] {
+			return pointerSetting{address: address}
+		}
+		seen[address] = true
+		defer delete(seen, address)
+		if v.Elem().Kind() == reflect.Struct {
+			return pointerSetting{address: address, value: exportedSettingsOf(v.Elem(), seen)}
+		}
+		return pointerSetting{address: address, value: settingValue(v.Elem(), seen)}
 	case reflect.Func, reflect.Chan, reflect.UnsafePointer:
 		return v.Pointer()
 	case reflect.Interface:
 		if v.IsNil() {
 			return nil
 		}
-		return settingValue(v.Elem())
+		return settingValue(v.Elem(), seen)
 	case reflect.Slice, reflect.Map, reflect.Array, reflect.Struct:
 		return copySetting(v).Interface()
 	default:
@@ -578,17 +635,39 @@ func copySetting(v reflect.Value) reflect.Value {
 func changedSettings(before, after map[string]any) []string {
 	var changed []string
 	for name, value := range before {
-		equal := reflect.DeepEqual(value, after[name])
-		if pool, ok := value.(certPoolSetting); ok {
-			other, ok := after[name].(certPoolSetting)
-			equal = ok && pool.pool.Equal(other.pool)
-		}
-		if !equal {
+		if !equalSetting(value, after[name]) {
 			changed = append(changed, name)
 		}
 	}
 	slices.Sort(changed)
 	return changed
+}
+
+// equalSetting reports whether two values of settingValue are the same. Two
+// certificate pools are the same when they have the same certificates.
+func equalSetting(a, b any) bool {
+	switch a := a.(type) {
+	case certPoolSetting:
+		b, ok := b.(certPoolSetting)
+		return ok && a.pool.Equal(b.pool)
+	case pointerSetting:
+		b, ok := b.(pointerSetting)
+		return ok && a.address == b.address && equalSetting(a.value, b.value)
+	case map[string]any:
+		b, ok := b.(map[string]any)
+		if !ok || len(a) != len(b) {
+			return false
+		}
+		for name, value := range a {
+			other, ok := b[name]
+			if !ok || !equalSetting(value, other) {
+				return false
+			}
+		}
+		return true
+	default:
+		return reflect.DeepEqual(a, b)
+	}
 }
 
 // checkKeyExchange checks the TLS handshake of a connection: TLS 1.3, and a
@@ -1333,13 +1412,18 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		require.Len(t, tlsSettings(newConfig()), compared)
 	})
 	t.Run("optionSettings", func(t *testing.T) {
+		cert, _ := localCertificate(t)
+		otherCert, _ := localCertificate(t)
 		newOptions := func() *clickhouse.Options {
+			roots := x509.NewCertPool()
+			roots.AddCert(cert.Leaf)
 			return &clickhouse.Options{
 				Protocol:    clickhouse.HTTP,
 				Addr:        []string{"localhost:8443"},
-				TLS:         &tls.Config{},
+				TLS:         &tls.Config{RootCAs: roots, VerifyConnection: func(tls.ConnectionState) error { return nil }},
 				Auth:        clickhouse.Auth{Username: "default"},
 				Settings:    clickhouse.Settings{"max_execution_time": 60},
+				Compression: &clickhouse.Compression{Method: clickhouse.CompressionLZ4},
 				HttpHeaders: map[string]string{"X-Test": "1"},
 				ClientInfo:  clickhouse.ClientInfo{Comment: []string{"test"}},
 				DialTimeout: time.Second,
@@ -1349,7 +1433,7 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		require.Empty(t, changedSettings(optionSettings(unchanged), optionSettings(unchanged)))
 		proxy := &url.URL{Scheme: "http", Host: "proxy.invalid:3128"}
 		// The connection factory, a change in place of a list, a map and a
-		// struct, and another TLS configuration.
+		// struct, and behind a pointer, and another TLS configuration.
 		for name, change := range map[string]func(*clickhouse.Options){
 			"DialContext": func(o *clickhouse.Options) {
 				o.DialContext = func(ctx context.Context, addr string) (net.Conn, error) {
@@ -1366,6 +1450,7 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			},
 			"HTTPProxyURL": func(o *clickhouse.Options) { o.HTTPProxyURL = proxy },
 			"TLS":          func(o *clickhouse.Options) { o.TLS = o.TLS.Clone() },
+			"Compression":  func(o *clickhouse.Options) { o.Compression.Level = 3 },
 			"Addr":         func(o *clickhouse.Options) { o.Addr[0] = "localhost:9440" },
 			"Settings":     func(o *clickhouse.Options) { o.Settings["max_execution_time"] = 1 },
 			"HttpHeaders":  func(o *clickhouse.Options) { o.HttpHeaders["X-Test"] = "2" },
@@ -1377,6 +1462,30 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			change(o)
 			require.Equal(t, []string{name}, changedSettings(before, optionSettings(o)), name)
 		}
+		// A change in place of the TLS configuration of the options, also of
+		// its certificate pool.
+		for _, change := range []func(*tls.Config){
+			func(c *tls.Config) { c.MinVersion = tls.VersionTLS13 },
+			func(c *tls.Config) { c.RootCAs.AddCert(otherCert.Leaf) },
+			func(c *tls.Config) { c.VerifyConnection = nil },
+		} {
+			o := newOptions()
+			before := optionSettings(o)
+			change(o.TLS)
+			require.Equal(t, []string{"TLS"}, changedSettings(before, optionSettings(o)))
+		}
+		// A pointer back to a struct that the copy is in ends the copy.
+		type node struct {
+			Next  *node
+			Value int
+		}
+		n := &node{Value: 1}
+		n.Next = n
+		before := exportedSettings(reflect.ValueOf(n).Elem())
+		require.Empty(t, changedSettings(before, exportedSettings(reflect.ValueOf(n).Elem())))
+		n.Value = 2
+		// Next points to n, so its value changes too.
+		require.Equal(t, []string{"Next", "Value"}, changedSettings(before, exportedSettings(reflect.ValueOf(n).Elem())))
 		exported := 0
 		for typ, i := reflect.TypeFor[clickhouse.Options](), 0; i < typ.NumField(); i++ {
 			if typ.Field(i).IsExported() {
@@ -1454,28 +1563,47 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			return record{state.Version, state.CurveID, state.HelloRetryRequest}
 		}
 		// callbackCall is a call of a verify callback: its arguments, with the
-		// raw certificates of each chain.
+		// raw certificates of each chain. For VerifyConnection, state has each
+		// exported field of the connection state, also of a later Go release,
+		// except TLSUnique, which is different for each connection.
 		type callbackCall struct {
-			callback          string
-			rawCerts          [][]byte
-			chains            [][][]byte
-			version           uint16
-			group             tls.CurveID
-			helloRetryRequest bool
-			cipherSuite       uint16
-			serverName        string
-			didResume         bool
+			callback string
+			rawCerts [][]byte
+			chains   [][][]byte
+			state    map[string]any
+		}
+		rawCertificates := func(certs []*x509.Certificate) [][]byte {
+			var raw [][]byte
+			for _, c := range certs {
+				raw = append(raw, c.Raw)
+			}
+			return raw
 		}
 		rawChains := func(chains [][]*x509.Certificate) [][][]byte {
 			var raw [][][]byte
 			for _, chain := range chains {
-				var certs [][]byte
-				for _, c := range chain {
-					certs = append(certs, c.Raw)
-				}
-				raw = append(raw, certs)
+				raw = append(raw, rawCertificates(chain))
 			}
 			return raw
+		}
+		stateFields := func(state tls.ConnectionState) map[string]any {
+			fields := map[string]any{}
+			v := reflect.ValueOf(state)
+			for i := 0; i < v.NumField(); i++ {
+				field := v.Type().Field(i)
+				if !field.IsExported() || field.Name == "TLSUnique" {
+					continue
+				}
+				switch value := v.Field(i).Interface().(type) {
+				case []*x509.Certificate:
+					fields[field.Name] = rawCertificates(value)
+				case [][]*x509.Certificate:
+					fields[field.Name] = rawChains(value)
+				default:
+					fields[field.Name] = value
+				}
+			}
+			return fields
 		}
 		// callbacks are the verify callbacks that a configuration has before the
 		// recorder: they record their calls, and return reject for the callback
@@ -1498,15 +1626,7 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				return add(callbackCall{callback: "VerifyPeerCertificate", rawCerts: rawCerts, chains: rawChains(chains)})
 			}
 			c.VerifyConnection = func(state tls.ConnectionState) error {
-				var peer [][]byte
-				for _, c := range state.PeerCertificates {
-					peer = append(peer, c.Raw)
-				}
-				return add(callbackCall{
-					callback: "VerifyConnection", rawCerts: peer, chains: rawChains(state.VerifiedChains),
-					version: state.Version, group: state.CurveID, helloRetryRequest: state.HelloRetryRequest,
-					cipherSuite: state.CipherSuite, serverName: state.ServerName, didResume: state.DidResume,
-				})
+				return add(callbackCall{callback: "VerifyConnection", state: stateFields(state)})
 			}
 		}
 		// result is what one handshake with a local server gives.
@@ -1521,7 +1641,13 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		// before a client connects.
 		handshake := func(t *testing.T, server, client *tls.Config) result {
 			server = server.Clone()
-			server.Certificates = []tls.Certificate{cert}
+			// An OCSP staple, a signed certificate timestamp and an ALPN
+			// protocol, so that the state of VerifyConnection has them.
+			served := cert
+			served.OCSPStaple = []byte("test OCSP response")
+			served.SignedCertificateTimestamps = [][]byte{[]byte("test SCT")}
+			server.Certificates = []tls.Certificate{served}
+			server.NextProtos = []string{"http/1.1"}
 			server.SessionTicketsDisabled = true
 			offered := make(chan []tls.CurveID, 1)
 			server.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
@@ -1621,7 +1747,7 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 						t.Skipf("a plain client does not offer %s", s.group)
 					}
 					newClient := func(cb *callbacks) *tls.Config {
-						c := &tls.Config{ServerName: "localhost", RootCAs: roots}
+						c := &tls.Config{ServerName: "localhost", RootCAs: roots, NextProtos: []string{"http/1.1"}}
 						if mode.setup != nil {
 							mode.setup(c)
 						}
@@ -1645,6 +1771,14 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 					require.Empty(t, changedSettings(installed, tlsSettings(client)), "the recorder must not change the configuration in the handshake")
 					require.Equal(t, plain, r.offered, "the client with the recorder must offer the groups of a plain client")
 					require.Equal(t, plainCalls.calls, earlier.calls, "the earlier callbacks must get the calls and the arguments that they get with no recorder")
+					for _, call := range earlier.calls {
+						if call.callback == "VerifyConnection" {
+							// The comparison above has these fields to compare.
+							require.Equal(t, "http/1.1", call.state["NegotiatedProtocol"])
+							require.NotEmpty(t, call.state["OCSPResponse"])
+							require.NotEmpty(t, call.state["SignedCertificateTimestamps"])
+						}
+					}
 					require.Equal(t, mode.wantCalls, [2]int64{recorder.peerVerifications.Load(), int64(len(recorder.handshakes()))})
 					require.Equal(t, mode.wantEmptyPeerArguments, recorder.emptyPeerArguments.Load())
 
@@ -1652,8 +1786,10 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 					case mode.reject != "":
 						// The recorder gives the handshake the error of the
 						// earlier callback.
-						require.ErrorIs(t, plainResult.dialErr, errEarlier)
-						require.ErrorIs(t, r.dialErr, errEarlier)
+						// crypto/tls gives the error of the callback as it is,
+						// so the recorder must too.
+						require.Same(t, errEarlier, plainResult.dialErr)
+						require.Same(t, errEarlier, r.dialErr)
 						require.Error(t, r.serverErr, "the server must see the handshake fail")
 						if mode.reject == "VerifyConnection" {
 							require.Equal(t, s.want, recordOf(recorder.handshakes()[0]))
@@ -1697,6 +1833,15 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		}
 		require.False(t, holdsFunc(reflect.TypeFor[map[string][]selfTree]()))
 		require.True(t, holdsFunc(reflect.TypeFor[map[string][]selfCheck]()))
+	})
+	t.Run("execGODEBUG", func(t *testing.T) {
+		// No code of the client or of the tests changes GODEBUG before the
+		// tests start. The test does not log the value.
+		value, set := execGODEBUG()
+		now, nowSet := os.LookupEnv("GODEBUG")
+		if value != now || set != nowSet {
+			t.Error("the GODEBUG variable of the process is not the one that the process got at its start")
+		}
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
 		// The table must describe the runtime that runs the tests.
