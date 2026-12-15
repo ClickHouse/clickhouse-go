@@ -3,7 +3,6 @@ package tests
 import (
 	"bytes"
 	"context"
-	"crypto/fips140"
 	"crypto/tls"
 	"encoding/binary"
 	"encoding/json"
@@ -42,9 +41,11 @@ var hybridKeyExchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768
 
 // defaultModeAccepts reports whether a TLS 1.3 handshake passes when strict
 // mode is off. defaultKeyShares are the groups of the key shares that a plain
-// crypto/tls client with the default settings sends: X25519MLKEM768 and one
-// classical share, which a Go release can change (Go 1.26.11 and Go 1.27.4
-// send X25519, Go 1.26.12 and Go 1.27.5 send P-384). The handshake passes
+// crypto/tls client with the default settings sends. With the default GODEBUG
+// settings, they are X25519MLKEM768 and one classical share, which a Go
+// release can change (Go 1.26.11 and Go 1.27.4 send X25519, Go 1.26.12 and Go
+// 1.27.5 send P-384). FIPS 140-3 mode and GODEBUG settings such as tlsmlkem=0
+// change them too. The handshake passes
 // with a hybrid group, with the group of a default key share, and with
 // another group only after a HelloRetryRequest: a server usually sends it to
 // ask for a group of the client's list that has no key share (it can also
@@ -440,26 +441,45 @@ func (r *helloReader) vector(lenBytes int) *helloReader {
 }
 
 // plainClientHello returns the first TLS record that a plain crypto/tls
-// client with config sends: its ClientHello.
-func plainClientHello(t *testing.T, config *tls.Config) []byte {
+// client with config sends: its ClientHello. When the client stops before it
+// sends a ClientHello, for example because a GODEBUG setting allows none of
+// the groups of config, plainClientHello returns nil and the error of the
+// client.
+func plainClientHello(t *testing.T, config *tls.Config) ([]byte, error) {
 	t.Helper()
 	client, server := net.Pipe()
-	// The handshake stops when the server side is closed below.
+	// The handshake stops when the server side is closed below, or when the
+	// client stops by itself. Then the client side is closed, so that a read of
+	// the server side ends.
 	handshakeErr := make(chan error, 1)
 	go func() {
-		handshakeErr <- tls.Client(client, config).Handshake()
+		err := tls.Client(client, config).Handshake()
+		if closeErr := client.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+		handshakeErr <- err
 	}()
 	require.NoError(t, server.SetDeadline(time.Now().Add(10*time.Second)))
 	header := make([]byte, 5)
-	_, err := io.ReadFull(server, header)
-	require.NoError(t, err)
-	body := make([]byte, binary.BigEndian.Uint16(header[3:5]))
-	_, err = io.ReadFull(server, body)
-	require.NoError(t, err)
+	_, headerErr := io.ReadFull(server, header)
+	var (
+		body    []byte
+		bodyErr error
+	)
+	if headerErr == nil {
+		body = make([]byte, binary.BigEndian.Uint16(header[3:5]))
+		_, bodyErr = io.ReadFull(server, body)
+	}
 	require.NoError(t, server.Close())
-	require.Error(t, <-handshakeErr)
-	require.NoError(t, client.Close())
-	return append(header, body...)
+	clientErr := <-handshakeErr
+	require.Error(t, clientErr, "a handshake with no server must fail")
+	if errors.Is(headerErr, io.EOF) {
+		// The client closed its side and sent nothing.
+		return nil, clientErr
+	}
+	require.NoError(t, headerErr)
+	require.NoError(t, bodyErr)
+	return append(header, body...), nil
 }
 
 // envFlag returns the value of a boolean environment variable, and false if
@@ -700,10 +720,16 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		}
 	})
 	t.Run("keyShareGroups", func(t *testing.T) {
+		dial := func(config *tls.Config) func(ctx context.Context, addr string) error {
+			return func(ctx context.Context, addr string) error {
+				_, err := (&tls.Dialer{Config: config.Clone()}).DialContext(ctx, "tcp", addr)
+				return err
+			}
+		}
 		// Lists whose key shares are the same in each Go release. FIPS 140-3
-		// mode does not allow X25519, and GODEBUG tlsmlkem=0 removes the hybrid
-		// groups, so they change the key shares of some lists.
-		hybrid := hybridSupport(godebugSettings()) == "yes"
+		// mode and GODEBUG settings such as tlsmlkem=0 and tlskex remove groups
+		// from some lists, so a list that crypto/tls does not offer as it is
+		// given is skipped.
 		for _, tt := range []struct {
 			curves, shares []tls.CurveID
 		}{
@@ -711,12 +737,20 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			{[]tls.CurveID{tls.X25519, tls.CurveP256}, []tls.CurveID{tls.X25519}},
 			{[]tls.CurveID{tls.X25519MLKEM768, tls.X25519}, []tls.CurveID{tls.X25519MLKEM768, tls.X25519}},
 		} {
-			if (fips140.Enabled() && slices.Contains(tt.curves, tls.X25519)) ||
-				(!hybrid && slices.Contains(tt.curves, tls.X25519MLKEM768)) {
-				t.Logf("skip %v: FIPS 140-3 mode or GODEBUG tlsmlkem=0", tt.curves)
+			config := &tls.Config{ServerName: "localhost", CurvePreferences: tt.curves}
+			hello, clientErr := plainClientHello(t, config)
+			if hello == nil {
+				t.Logf("skip %v: crypto/tls sends no ClientHello (%v)", tt.curves, clientErr)
 				continue
 			}
-			hello := plainClientHello(t, &tls.Config{ServerName: "localhost", CurvePreferences: tt.curves})
+			hellos := recordClientHellos(t, dial(config))
+			require.Len(t, hellos, 1)
+			if !slices.Equal(tt.curves, hellos[0].SupportedCurves) {
+				t.Logf("skip %v: crypto/tls offers %v", tt.curves, hellos[0].SupportedCurves)
+				continue
+			}
+			// recordClientHellos gives the key shares, not the offered groups.
+			require.Equal(t, tt.shares, hellos[0].KeyShares, "%v", tt.curves)
 			groups, err := keyShareGroups(hello)
 			require.NoError(t, err)
 			require.Equal(t, tt.shares, groups, "%v", tt.curves)
@@ -738,27 +772,17 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			_, err = keyShareGroups(append([]byte{22, 3, 1, byte(len(half) >> 8), byte(len(half))}, half...))
 			require.Error(t, err)
 		}
-		// recordClientHellos gives the key shares, not the offered groups.
-		curves, shares := []tls.CurveID{tls.X25519, tls.CurveP256}, []tls.CurveID{tls.X25519}
-		if fips140.Enabled() {
-			// The share for this list differs between Go releases.
-			curves, shares = []tls.CurveID{tls.CurveP256, tls.CurveP384}, nil
-		}
-		hellos := recordClientHellos(t, func(ctx context.Context, addr string) error {
-			_, err := (&tls.Dialer{Config: &tls.Config{ServerName: "localhost", CurvePreferences: curves}}).DialContext(ctx, "tcp", addr)
-			return err
-		})
+		// A plain client with the default settings offers more groups than it
+		// sends key shares for, also in FIPS 140-3 mode and with GODEBUG
+		// settings that remove groups. plainKeyShares gives these key shares.
+		hellos := recordClientHellos(t, dial(&tls.Config{ServerName: "localhost"}))
 		require.Len(t, hellos, 1)
-		require.ElementsMatch(t, curves, hellos[0].SupportedCurves)
-		if shares != nil {
-			require.Equal(t, shares, hellos[0].KeyShares)
-		} else {
-			require.Len(t, hellos[0].KeyShares, 1)
-			require.Subset(t, curves, hellos[0].KeyShares)
-		}
-		// The default key shares have the hybrid group, when crypto/tls offers it.
-		if hybrid && !fips140.Enabled() {
-			require.Contains(t, plainKeyShares(t), tls.X25519MLKEM768)
+		offered, shares := hellos[0].SupportedCurves, hellos[0].KeyShares
+		require.Subset(t, offered, shares)
+		require.Less(t, len(shares), len(offered), "key shares %v, offered groups %v", shares, offered)
+		require.Equal(t, shares, plainKeyShares(t))
+		if slices.Contains(offered, tls.X25519MLKEM768) {
+			require.Contains(t, shares, tls.X25519MLKEM768)
 		}
 		for _, data := range [][]byte{
 			nil,
