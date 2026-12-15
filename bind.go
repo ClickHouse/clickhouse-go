@@ -576,30 +576,142 @@ func atContinuesToken(query string, pos, prevToken int, accounts bool) bool {
 // accountIntroducers lists words after which an access statement names an
 // account: CREATE USER name@h, DROP USER IF EXISTS name@h, GRANT r TO all@h,
 // REVOKE r FROM name@h, EXECUTE AS name@h, DEFAULT ROLE ALL EXCEPT name@h.
+// FOR and REPLACE are not here: they are only introducers in SHOW GRANTS FOR
+// and CREATE USER OR REPLACE (see namesAccountAt), and elsewhere, as in
+// db.replace or db.for as a table name, they must not be read as introducers.
 var accountIntroducers = map[string]struct{}{
 	"USER": {}, "USERS": {}, "ROLE": {}, "ROLES": {}, "TO": {}, "FROM": {},
 	"EXISTS": {}, "AS": {}, "EXCEPT": {}, "GRANTEES": {},
 }
 
+// skipSpaceAndCommentsBackward returns the index just before pos after
+// skipping whitespace and comments backwards: block comments (nested, ending
+// in "*/") and line comments ("--" or "#" to the end of the line, which the
+// caller has crossed by skipping the newline that ends them). It stops at
+// the last byte of the token before pos.
+func skipSpaceAndCommentsBackward(query string, pos int) int {
+	for pos > 0 {
+		sawNewline := false
+		for pos > 0 && isSpace(query[pos-1]) {
+			if query[pos-1] == '\n' {
+				sawNewline = true
+			}
+			pos--
+		}
+		if pos == 0 {
+			return 0
+		}
+		// A line comment can precede a token only across its ending newline,
+		// so look for one before the block check: a line comment swallows a
+		// "*/" inside it. The search scans the line forwards so that a "--"
+		// or "#" inside a string or an earlier block comment is not mistaken
+		// for the comment that ends the line.
+		if sawNewline {
+			if start, ok := lineCommentStartBefore(query, pos); ok {
+				pos = start
+				continue
+			}
+		}
+		if pos >= 2 && query[pos-2:pos] == "*/" {
+			if start, ok := blockCommentStartBackward(query, pos); ok {
+				pos = start
+				continue
+			}
+		}
+		return pos
+	}
+	return pos
+}
+
+// blockCommentStartBackward returns the index of the "/*" that opens the
+// block comment ending at pos, counting nested comments backwards.
+func blockCommentStartBackward(query string, pos int) (int, bool) {
+	depth := 0
+	for i := pos; i >= 2; {
+		switch query[i-2 : i] {
+		case "*/":
+			depth++
+			i -= 2
+			continue
+		case "/*":
+			depth--
+			i -= 2
+			if depth == 0 {
+				return i, true
+			}
+			continue
+		}
+		i--
+	}
+	return 0, false
+}
+
+// lineCommentStartBefore returns the index where the line comment on the line
+// ending at pos starts ("--" or "#"), scanning that line forwards and
+// ignoring markers inside quoted text or a block comment on the line.
+func lineCommentStartBefore(query string, pos int) (int, bool) {
+	start := pos
+	for start > 0 && query[start-1] != '\n' {
+		start--
+	}
+	var state bindQuoteState
+	for i := start; i < pos; i++ {
+		if !state.inProtectedContext() && (query[i] == '#' || strings.HasPrefix(query[i:pos], "--")) {
+			return i, true
+		}
+		i = state.update(query, i)
+	}
+	return 0, false
+}
+
+// previousWord returns the start and end (exclusive) of the bare word before
+// end, skipping whitespace and comments backwards. ok is false when no bare
+// word precedes end.
+func previousWord(query string, end int) (int, int, bool) {
+	pos := skipSpaceAndCommentsBackward(query, end)
+	if pos == 0 || !isNameChar(query[pos-1]) {
+		return 0, 0, false
+	}
+	start := pos
+	for start > 0 && isNameChar(query[start-1]) {
+		start--
+	}
+	return start, pos, true
+}
+
 // namesAccountAt reports whether the word starting at start stands where an
 // access statement names an account: after a comma in a list of accounts or
-// after one of accountIntroducers.
+// after one of accountIntroducers. FOR counts only after GRANTS (SHOW GRANTS
+// FOR name@h) and REPLACE only after USER OR (CREATE USER OR REPLACE
+// name@h), so a table named db.for or db.replace is not an introducer.
 func namesAccountAt(query string, start int) bool {
-	end := start
-	for end > 0 && isSpace(query[end-1]) {
-		end--
-	}
-	if end == 0 {
+	pos := skipSpaceAndCommentsBackward(query, start)
+	if pos == 0 {
 		return false
 	}
-	if query[end-1] == ',' {
+	if query[pos-1] == ',' {
 		return true
 	}
-	begin := end
+	begin := pos
 	for begin > 0 && isNameChar(query[begin-1]) {
 		begin--
 	}
-	_, ok := accountIntroducers[strings.ToUpper(query[begin:end])]
+	if begin == pos {
+		return false
+	}
+	switch strings.ToUpper(query[begin:pos]) {
+	case "FOR":
+		prevStart, prevEnd, ok := previousWord(query, begin)
+		return ok && strings.ToUpper(query[prevStart:prevEnd]) == "GRANTS"
+	case "REPLACE":
+		orStart, orEnd, ok := previousWord(query, begin)
+		if !ok || strings.ToUpper(query[orStart:orEnd]) != "OR" {
+			return false
+		}
+		userStart, userEnd, ok := previousWord(query, orStart)
+		return ok && strings.ToUpper(query[userStart:userEnd]) == "USER"
+	}
+	_, ok := accountIntroducers[strings.ToUpper(query[begin:pos])]
 	return ok
 }
 
