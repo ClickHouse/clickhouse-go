@@ -66,7 +66,7 @@ func execGODEBUG() (string, bool) {
 // client must offer the same groups, cipher suites and TLS versions, and send
 // key shares for the same groups, as a crypto/tls client with the same
 // configuration: the crypto/tls defaults when the user sets none, else the
-// groups and the minimum TLS version of the user. A copy of the default
+// groups, the TLS versions and the cipher suites of the user. A copy of the default
 // groups in CurvePreferences can change the key shares only. With the
 // defaults, a server that accepts the hybrid post-quantum group X25519MLKEM768
 // must negotiate it, also when it accepts the classical X25519 too. A server
@@ -231,26 +231,26 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			},
 		},
 		{
-			// The transport that the TransportFunc of the user gets, and returns,
-			// makes the TLS connection.
+			// The TransportFunc of the user gets the transport of the client,
+			// and returns a RoundTripper that sends the requests with it, so
+			// that transport makes the TLS connection.
 			name:     "Open/Options.TLS/TransportFunc",
 			userTLS:  true,
 			httpOnly: true,
 			open: func(t *testing.T, protocol Protocol, _ string, addrs []string, user userConfig, timeout time.Duration) func() error {
-				var calls atomic.Int32
+				trips := new(atomic.Int32)
 				connect := openClient(t, &Options{
 					Addr: addrs, Protocol: protocol, TLS: user(&tls.Config{}), DialTimeout: timeout,
 					TransportFunc: func(rt *http.Transport) (http.RoundTripper, error) {
-						calls.Add(1)
-						return rt, nil
+						return countingRoundTripper{Transport: rt, trips: trips}, nil
 					},
 				})
 				return func() error {
-					before := calls.Load()
+					before := trips.Load()
 					err := connect()
-					// The client makes the transport of each new connection with
-					// the TransportFunc of the user.
-					require.Equal(t, before+1, calls.Load(), "calls of the TransportFunc of the user")
+					// The client sends each request with the RoundTripper
+					// that the TransportFunc of the user returns.
+					require.Greater(t, trips.Load(), before, "requests through the RoundTripper of the TransportFunc of the user")
 					return err
 				}
 			},
@@ -428,6 +428,15 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			clientGroups: []tls.CurveID{tls.X25519},
 			noMinVersion: true,
 			tls12:        true,
+			want:         tls.X25519,
+		},
+		{
+			// With no minimum version, the client must also offer TLS 1.2,
+			// as a crypto/tls client does with this list.
+			name:         "user hybrid and X25519 with no minimum version/server classical X25519 only",
+			serverGroups: []tls.CurveID{tls.X25519},
+			clientGroups: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+			noMinVersion: true,
 			want:         tls.X25519,
 		},
 		{
@@ -1497,6 +1506,18 @@ func TestTLSChangedSettings(t *testing.T) {
 // server can listen on port 0, also not a server of another test process.
 func refusedAddr() string {
 	return "127.0.0.1:0"
+}
+
+// countingRoundTripper sends each request with Transport, and counts the
+// requests in trips.
+type countingRoundTripper struct {
+	*http.Transport
+	trips *atomic.Int32
+}
+
+func (c countingRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.trips.Add(1)
+	return c.Transport.RoundTrip(r)
 }
 
 // connectLimit returns the time limit of the test for a connect of a client
