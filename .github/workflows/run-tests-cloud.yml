@@ -72,9 +72,9 @@ jobs:
           TESTCONTAINERS_RYUK_DISABLED: "true"
           GOTOOLCHAIN: "local"
         # DO NOT MERGE: measurement for #2343. Run only the probe package, so that the rest of
-        # the suite adds no load and no noise.
+        # the suite adds no load and no noise. -race as in `make test`.
         run: |
-          CLICKHOUSE_DIAL_TIMEOUT=20 go test -v -count=1 -timeout 30m ./tests/cloudprobe
+          CLICKHOUSE_DIAL_TIMEOUT=20 go test -race -v -count=1 -timeout 45m ./tests/cloudprobe
 
   remove-label:
     # Lets a maintainer run the Cloud tests again by adding the label again.
