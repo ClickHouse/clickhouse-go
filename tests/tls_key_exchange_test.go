@@ -109,11 +109,11 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 //
 // Each connect and ping must make exactly one TLS connection, with TLS 1.3
 // and a hybrid post-quantum key exchange, such as X25519MLKEM768. A server
-// that selects a classical group fails the test: the Cloud rollout of the
-// hybrid group is per connection, so the test can fail on one run and pass on
-// the next one until the rollout reaches the service. On a Go release that
-// has no hybrid support by goHybridSupport, the key exchange must be
-// classical.
+// that selects a classical group fails the test, so it fails until the Cloud
+// rollout of the hybrid group reaches the service. While the rollout reaches
+// only a part of the connections, the test can fail on one run and pass on
+// the next one. On a Go release that has no hybrid support by
+// goHybridSupport, the key exchange must be classical.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients, and the key client for the
