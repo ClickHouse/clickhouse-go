@@ -235,9 +235,10 @@ func TestTLSKeyExchange(t *testing.T) {
 				// callback, or that drops the error of the callback, connects.
 				// After the late-connection window of the connect below, each
 				// callback must have been called once, and the configuration must
-				// be the same: a client that tries again after a failed handshake,
-				// for example with classical groups, or that changes the
-				// configuration after it, fails.
+				// be the same: a client that tries again after a handshake that
+				// the callback fails, for example with classical groups, or that
+				// changes the configuration after it, fails. A client that tries
+				// again only after an alert of the server is not seen here.
 				type rejectedConnect struct {
 					callback string
 					tls      *tls.Config
@@ -279,7 +280,11 @@ func TestTLSKeyExchange(t *testing.T) {
 				// The recorder reads the state of each handshake. It does not
 				// change the key exchange settings of the connection.
 				var recorder handshakeRecorder
+				beforeRecorder := tlsSettings(opts.TLS)
 				recorder.install(opts.TLS)
+				if changed := changedTLSSettings(beforeRecorder, tlsSettings(opts.TLS)); !slices.Equal(changed, []string{"VerifyConnection", "VerifyPeerCertificate"}) {
+					t.Fatalf("the recorder changed the TLS settings %s, want only VerifyConnection and VerifyPeerCertificate", strings.Join(changed, ", "))
+				}
 				settings := tlsSettings(opts.TLS)
 				// The ping has a deadline, because the transport of OpenDB over
 				// HTTPS has no timeout for the TLS handshake. Each try of the
@@ -825,14 +830,24 @@ func cloudProviderRegion(host string) string {
 // holdsFunc reports whether a value of a type is a function, or has one in its
 // elements or its fields, other than behind a pointer or an interface.
 func holdsFunc(typ reflect.Type) bool {
+	return holdsFuncVisited(typ, map[reflect.Type]bool{})
+}
+
+// holdsFuncVisited is holdsFunc for a type that is not in visited yet. A type
+// can contain itself through a list or a map.
+func holdsFuncVisited(typ reflect.Type, visited map[reflect.Type]bool) bool {
+	if visited[typ] {
+		return false
+	}
+	visited[typ] = true
 	switch typ.Kind() {
 	case reflect.Func:
 		return true
 	case reflect.Array, reflect.Slice, reflect.Map:
-		return holdsFunc(typ.Elem())
+		return holdsFuncVisited(typ.Elem(), visited)
 	case reflect.Struct:
 		for i := 0; i < typ.NumField(); i++ {
-			if holdsFunc(typ.Field(i).Type) {
+			if holdsFuncVisited(typ.Field(i).Type, visited) {
 				return true
 			}
 		}
@@ -1291,6 +1306,60 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 	t.Run("handshakeRecorder", func(t *testing.T) {
 		cert, roots := localCertificate(t)
 		errEarlier := errors.New("the earlier callback rejects the server")
+		// plain is the list of groups that a plain crypto/tls client offers,
+		// read by a server that stops the handshake after the ClientHello. A
+		// case whose group it does not have is skipped, and the client with the
+		// recorder must offer the same list.
+		plain := func() []tls.CurveID {
+			errStop := errors.New("the server reads only the ClientHello")
+			offer := make(chan []tls.CurveID, 1)
+			ln, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
+					select {
+					case offer <- slices.Clone(hello.SupportedCurves):
+					default:
+					}
+					return nil, errStop
+				},
+			})
+			require.NoError(t, err)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				conn, err := ln.Accept()
+				if err != nil {
+					return // the listener closed before a client connected
+				}
+				tlsConn := conn.(*tls.Conn)
+				if err := tlsConn.SetDeadline(time.Now().Add(10 * time.Second)); err != nil {
+					t.Errorf("deadline: %v", err)
+				}
+				if err := tlsConn.Handshake(); !errors.Is(err, errStop) {
+					t.Errorf("the handshake of the offer server ended with %v, want its stop", err)
+				}
+				if err := tlsConn.Close(); err != nil {
+					t.Errorf("close: %v", err)
+				}
+			}()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			conn, err := (&tls.Dialer{Config: &tls.Config{ServerName: "localhost", RootCAs: roots}}).DialContext(ctx, "tcp", ln.Addr().String())
+			if err == nil {
+				require.NoError(t, conn.Close())
+				t.Error("the handshake with the offer server did not fail")
+			}
+			require.NoError(t, ln.Close())
+			<-done
+			select {
+			case groups := <-offer:
+				require.NotEmpty(t, groups)
+				return groups
+			default:
+				t.Fatal("the offer server got no ClientHello")
+				return nil
+			}
+		}()
 		// record is a record of the recorder, or what the server saw.
 		type record struct {
 			version           uint16
@@ -1301,8 +1370,12 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			name    string
 			server  *tls.Config // the versions and the group that the server allows
 			group   tls.CurveID // the group of the server, which the client must offer
-			earlier func(*tls.Config)
+			setup   func(*tls.Config)
+			wantErr bool   // the handshake must fail with errEarlier
 			want    record // the record of the recorder
+			// wantEmptyPeerArguments is the number of calls of
+			// VerifyPeerCertificate with no certificates or no verified chains.
+			wantEmptyPeerArguments int64
 		}{
 			{
 				name:   "TLS 1.3 with the group of a key share",
@@ -1325,19 +1398,34 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				want:   record{tls.VersionTLS12, 0, false},
 			},
 			{
+				// crypto/tls gives VerifyPeerCertificate no verified chains.
+				name:                   "a client that does not verify the certificate",
+				server:                 &tls.Config{MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}},
+				group:                  tls.X25519MLKEM768,
+				setup:                  func(c *tls.Config) { c.InsecureSkipVerify = true },
+				want:                   record{tls.VersionTLS13, tls.X25519MLKEM768, false},
+				wantEmptyPeerArguments: 1,
+			},
+			{
 				name:    "an earlier VerifyConnection that returns an error",
 				server:  &tls.Config{MinVersion: tls.VersionTLS13},
-				earlier: func(c *tls.Config) { c.VerifyConnection = func(tls.ConnectionState) error { return errEarlier } },
+				setup:   func(c *tls.Config) { c.VerifyConnection = func(tls.ConnectionState) error { return errEarlier } },
+				wantErr: true,
 			},
 			{
 				name:   "an earlier VerifyPeerCertificate that returns an error",
 				server: &tls.Config{MinVersion: tls.VersionTLS13},
-				earlier: func(c *tls.Config) {
+				setup: func(c *tls.Config) {
 					c.VerifyPeerCertificate = func([][]byte, [][]*x509.Certificate) error { return errEarlier }
 				},
+				wantErr: true,
 			},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
+				if tt.group != 0 && !slices.Contains(plain, tt.group) {
+					// A GODEBUG setting or FIPS 140-3 mode can remove it.
+					t.Skipf("a plain client does not offer %s", tt.group)
+				}
 				server := tt.server.Clone()
 				server.Certificates = []tls.Certificate{cert}
 				server.SessionTicketsDisabled = true
@@ -1376,11 +1464,14 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				}()
 
 				client := &tls.Config{ServerName: "localhost", RootCAs: roots}
-				if tt.earlier != nil {
-					tt.earlier(client)
+				if tt.setup != nil {
+					tt.setup(client)
 				}
 				var recorder handshakeRecorder
+				before := tlsSettings(client)
 				recorder.install(client)
+				require.Equal(t, []string{"VerifyConnection", "VerifyPeerCertificate"}, changedTLSSettings(before, tlsSettings(client)),
+					"the recorder must change only its two callbacks")
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				conn, dialErr := (&tls.Dialer{Config: client}).DialContext(ctx, "tcp", ln.Addr().String())
@@ -1389,22 +1480,19 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				}
 				require.NoError(t, ln.Close())
 				serverErr := <-done
-				if tt.earlier != nil {
+				select {
+				case groups := <-offered:
+					require.Equal(t, plain, groups, "the client with the recorder must offer the groups of a plain client")
+				default:
+					t.Fatalf("the server got no ClientHello: %v", dialErr)
+				}
+				if tt.wantErr {
 					// The recorder gives the handshake the error of the earlier
 					// callback. VerifyPeerCertificate comes first.
 					require.ErrorIs(t, dialErr, errEarlier)
 					require.Error(t, serverErr, "the server must see the handshake fail")
 					require.Equal(t, int64(1), recorder.peerVerifications.Load())
 					return
-				}
-				select {
-				case groups := <-offered:
-					if !slices.Contains(groups, tt.group) {
-						// A GODEBUG setting or FIPS 140-3 mode can remove it.
-						t.Skipf("the client does not offer %s", tt.group)
-					}
-				default:
-					t.Fatalf("the server got no ClientHello: %v", dialErr)
 				}
 				require.NoError(t, dialErr)
 				require.NoError(t, serverErr)
@@ -1413,7 +1501,7 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 				handshakes := recorder.handshakes()
 				require.Len(t, handshakes, 1)
 				require.Equal(t, int64(1), recorder.peerVerifications.Load())
-				require.Zero(t, recorder.emptyPeerArguments.Load())
+				require.Equal(t, tt.wantEmptyPeerArguments, recorder.emptyPeerArguments.Load())
 				got := record{handshakes[0].Version, handshakes[0].CurveID, handshakes[0].HelloRetryRequest}
 				require.Equal(t, tt.want, got)
 				// The server agrees, except on the group of TLS 1.2, which the
@@ -1431,6 +1519,14 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		require.False(t, holdsFunc(reflect.TypeFor[map[string]*tls.Certificate]()))
 		require.False(t, holdsFunc(reflect.TypeFor[[]any]()))
 		require.False(t, holdsFunc(reflect.TypeFor[tls.Certificate]()))
+		// Types that contain themselves through a list.
+		type selfTree struct{ Children []selfTree }
+		type selfCheck struct {
+			Children []selfCheck
+			Check    func() error
+		}
+		require.False(t, holdsFunc(reflect.TypeFor[map[string][]selfTree]()))
+		require.True(t, holdsFunc(reflect.TypeFor[map[string][]selfCheck]()))
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
 		// The table must describe the runtime that runs the tests.
