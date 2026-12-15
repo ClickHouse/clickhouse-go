@@ -93,10 +93,11 @@ jobs:
           CH_EXPECT_TLS13: "1"
           GOTOOLCHAIN: "local"
         # `go test -run` passes with no handshake when the test is renamed, skipped or
-        # filtered out. So the step also checks the log: exactly one PQ-TLS record for each
-        # protocol and entry point of the test (6 PQ-TLS markers in all, each record on its own
-        # line), with its fields in order, TLS 1.3 and a hybrid group. Each Go release of the
-        # matrix has hybrid support, so each record must say hybrid_support=yes.
+        # filtered out. So the step also checks the log: the 6 PQ-TLS records of a correct run,
+        # one for each protocol and entry point, in the order of the subtests, and no other
+        # PQ-TLS marker. Each record is on its own line, has its fields in order (each as a
+        # whole word), TLS 1.3 and a hybrid group. Each Go release of the matrix has hybrid
+        # support, so each record must say hybrid_support=yes.
         run: |
           log="$RUNNER_TEMP/tls-key-exchange.log"
           go test -count=1 -v -run '^TestTLSKeyExchange$' ./tests/ | tee "$log"
@@ -104,25 +105,18 @@ jobs:
             echo "::error::TestTLSKeyExchange did not pass"
             exit 1
           fi
-          failed=0
-          records=$( (grep -aoF -- 'PQ-TLS' "$log" || true) | wc -l)
-          if [ "$records" -ne 6 ]; then
-            echo "::error::TestTLSKeyExchange logged $records PQ-TLS records; want 6"
-            failed=1
-          fi
           hybrid='X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024'
-          for protocol in native https; do
-            for client in Open OpenDB ParseDSN; do
-              record="PQ-TLS protocol=$protocol tls=TLSv1\.3 group=($hybrid) hybrid_support=yes"
-              record="$record stack=Go [^ ]+ crypto/tls cloud=[^ ]+ strict=1 client=$client\$"
-              good=$(grep -acE -- "$record" "$log" || true)
-              if [ "$good" -ne 1 ]; then
-                echo "::error::TestTLSKeyExchange $protocol $client: $good PQ-TLS records in the expected form, with tls=TLSv1.3, a hybrid group and hybrid_support=yes; want 1"
-                failed=1
-              fi
-            done
-          done
-          exit "$failed"
+          record="(^|[^[:alnum:]_-])PQ-TLS protocol=(native|https) tls=TLSv1\.3 group=($hybrid)"
+          record="$record hybrid_support=yes stack=Go [^ ]+ crypto/tls cloud=[^ ]+ strict=1"
+          record="$record client=(Open|OpenDB|ParseDSN)\$"
+          want="native Open,native OpenDB,native ParseDSN,https Open,https OpenDB,https ParseDSN,"
+          markers=$( (grep -aoF -- 'PQ-TLS' "$log" || true) | wc -l)
+          got=$( (grep -aE -- "$record" "$log" || true) |
+            sed -E 's/.*PQ-TLS protocol=([a-z]+) .* client=([A-Za-z]+)$/\1 \2/' | tr '\n' ',')
+          if [ "$markers" -ne 6 ] || [ "$got" != "$want" ]; then
+            echo "::error::TestTLSKeyExchange logged $markers PQ-TLS markers; want 6. Records with TLS 1.3, a hybrid group and hybrid_support=yes, in order: ${got:-none}; want: $want"
+            exit 1
+          fi
 
   remove-label:
     # Lets a maintainer run the Cloud tests again by adding the label again.
