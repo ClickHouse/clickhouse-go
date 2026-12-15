@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -56,8 +57,26 @@ var errBudget = errors.New("the run budget is used up")
 // runDeadline is the end of the run budget. TestCloudProbe sets it.
 var runDeadline time.Time
 
+// hardDeadline is the end of all queries but the cleanup: it leaves time for the cleanup
+// before the deadline of `go test`. TestCloudProbe sets it.
+var hardDeadline time.Time
+
+// cleanupTime is the time that the cleanup needs at most: a DROP DATABASE for each settings
+// case.
+const cleanupTime = 8 * time.Minute
+
 func overBudget() bool {
 	return !runDeadline.IsZero() && time.Now().After(runDeadline)
+}
+
+// queryContext gives the context of a query: it ends after limit, and at the latest at
+// hardDeadline.
+func queryContext(limit time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(limit)
+	if !hardDeadline.IsZero() && hardDeadline.Before(deadline) {
+		deadline = hardDeadline
+	}
+	return context.WithDeadline(context.Background(), deadline)
 }
 
 type target struct {
@@ -101,15 +120,43 @@ func loadTarget(t *testing.T) target {
 	return tg
 }
 
-// describe gives an error text that can go to the public log. For a server exception it
-// gives only the code and the name: the message can name the internal hosts of the replicas.
-// For other errors it removes the host name and the password.
-func (tg target) describe(err error) string {
-	var ex *clickhouse.Exception
-	if errors.As(err, &ex) {
-		return fmt.Sprintf("server exception, code %d (%s)", ex.Code, ex.Name)
+var ipv4 = regexp.MustCompile(`\b\d{1,3}(\.\d{1,3}){3}\b`)
+
+// serverExceptions gives the server exceptions in the error tree of err.
+func serverExceptions(err error) []*clickhouse.Exception {
+	var out []*clickhouse.Exception
+	var walk func(error)
+	walk = func(err error) {
+		if err == nil {
+			return
+		}
+		if ex, ok := err.(*clickhouse.Exception); ok {
+			out = append(out, ex)
+		}
+		switch e := err.(type) {
+		case interface{ Unwrap() error }:
+			walk(e.Unwrap())
+		case interface{ Unwrap() []error }:
+			for _, inner := range e.Unwrap() {
+				walk(inner)
+			}
+		}
 	}
+	walk(err)
+	return out
+}
+
+// describe gives an error text that can go to the public log. It removes the message of
+// each server exception (the message can name the internal hosts of the replicas), and
+// keeps its code. It also removes the host name, the password and IPv4 addresses.
+func (tg target) describe(err error) string {
 	s := err.Error()
+	for _, ex := range serverExceptions(err) {
+		if ex.Message != "" {
+			s = strings.ReplaceAll(s, ex.Message, "<server message removed>")
+		}
+	}
+	s = ipv4.ReplaceAllString(s, "<ip>")
 	if tg.host != "" {
 		s = strings.ReplaceAll(s, tg.host, "<host>")
 	}
@@ -180,7 +227,7 @@ func (tg target) openConn(protocol clickhouse.Protocol, database string, setting
 
 // exec runs a query that is not measured.
 func exec(conn driver.Conn, query string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	ctx, cancel := queryContext(queryTimeout)
 	defer cancel()
 	return conn.Exec(ctx, query)
 }
@@ -238,7 +285,7 @@ func checkSettings(conn driver.Conn, settings clickhouse.Settings) error {
 	for i, name := range names {
 		exprs[i] = fmt.Sprintf("toUInt64(getSetting('%s'))", name)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	ctx, cancel := queryContext(queryTimeout)
 	defer cancel()
 	got := make([]uint64, len(names))
 	dest := make([]any, len(names))
@@ -287,7 +334,7 @@ func (r *recorder) timed(group string, protocol clickhouse.Protocol, kind string
 	if overBudget() {
 		return errBudget
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+	ctx, cancel := queryContext(queryTimeout)
 	defer cancel()
 	if r == nil {
 		return fn(ctx)
@@ -395,7 +442,11 @@ func serverTimes(t *testing.T, tg target, conn driver.Conn, r *recorder) map[str
 		return true
 	}
 	flushFailed := false
-	for deadline := time.Now().Add(2 * time.Minute); ; {
+	deadline := time.Now().Add(2 * time.Minute)
+	if !hardDeadline.IsZero() && hardDeadline.Before(deadline) {
+		deadline = hardDeadline
+	}
+	for {
 		// A failed flush is not the end: the server flushes its logs by itself, within
 		// some seconds.
 		if !flushFailed {
@@ -405,7 +456,7 @@ func serverTimes(t *testing.T, tg target, conn driver.Conn, r *recorder) map[str
 			}
 		}
 		err := func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+			ctx, cancel := queryContext(queryTimeout)
 			defer cancel()
 			rows, err := conn.Query(ctx, query, r.prefix+"-")
 			if err != nil {
@@ -547,7 +598,7 @@ func measureConnect(t *testing.T, tg target, protocol clickhouse.Protocol) conne
 	port := strconv.Itoa(tg.port(protocol))
 	for i := 0; i < connectRepeats && !overBudget(); i++ {
 		err := func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+			ctx, cancel := queryContext(queryTimeout)
 			defer cancel()
 			start := time.Now()
 			addrs, err := net.DefaultResolver.LookupIPAddr(ctx, tg.host)
@@ -606,7 +657,13 @@ func TestCloudProbe(t *testing.T) {
 		t.Skip("the probe runs only against an external server (CLICKHOUSE_USE_DOCKER=false)")
 	}
 	runDeadline = time.Now().Add(runBudget)
-	t.Cleanup(func() { runDeadline = time.Time{} })
+	if d, ok := t.Deadline(); ok {
+		hardDeadline = d.Add(-cleanupTime)
+		if hardDeadline.Before(runDeadline) {
+			runDeadline = hardDeadline
+		}
+	}
+	t.Cleanup(func() { runDeadline, hardDeadline = time.Time{}, time.Time{} })
 	tg := loadTarget(t)
 	runID := uuid.NewString()[:8]
 	rec := &recorder{prefix: "cloudprobe-" + runID}
@@ -622,7 +679,7 @@ func TestCloudProbe(t *testing.T) {
 
 	admin := tg.open(t, clickhouse.Native, "default", clickhouse.Settings{"async_insert": 0})
 	{
-		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		ctx, cancel := queryContext(queryTimeout)
 		var version string
 		if err := admin.QueryRow(ctx, "SELECT version()").Scan(&version); err != nil {
 			cancel()
@@ -640,7 +697,7 @@ func TestCloudProbe(t *testing.T) {
 
 	// Round trip: connect times, and `SELECT 1` on one connection.
 	report.WriteString("\n### Round trip (ms, p50 / p90)\n\n")
-	report.WriteString("| protocol | DNS lookup | TCP connect | TLS handshake | new connection to first ping (with DNS) | ping on an open connection |\n")
+	report.WriteString("| protocol | DNS lookup | TCP connect | TLS handshake | new connection to first ping (with DNS) | ping on an open connection (HTTP: a SELECT 1 request) |\n")
 	report.WriteString("|---|---|---|---|---|---|\n")
 	for _, protocol := range protocols {
 		ct := measureConnect(t, tg, protocol)
@@ -681,16 +738,21 @@ func TestCloudProbe(t *testing.T) {
 		// The cleanup comes first: a CREATE that times out on the client can still create
 		// the database on the server.
 		t.Cleanup(func() {
-			if err := exec(creator, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)); err != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+			defer cancel()
+			if err := creator.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)); err != nil {
 				tg.errorf(t, "drop a probe database: %s", err)
 			}
 		})
+		if overBudget() {
+			t.Fatalf("create a probe database: %s", errBudget)
+		}
 		if err := exec(creator, fmt.Sprintf("CREATE DATABASE `%s`", database)); err != nil {
 			tg.fatalf(t, "create a probe database: %s", err)
 		}
 	}
 	{
-		ctx, cancel := context.WithTimeout(context.Background(), queryTimeout)
+		ctx, cancel := queryContext(queryTimeout)
 		var dbEngine string
 		if err := admin.QueryRow(ctx, "SELECT engine FROM system.databases WHERE name = ?", databases[0]).Scan(&dbEngine); err != nil {
 			tg.errorf(t, "database engine: %s", err)
@@ -706,10 +768,15 @@ func TestCloudProbe(t *testing.T) {
 	for c, sc := range cases {
 		for _, protocol := range protocols {
 			conn := tg.open(t, protocol, databases[c], sc.settings)
-			conns[key{group: sc.name, protocol: protocol}] = conn
-			if err := checkSettings(conn, sc.settings); err != nil {
-				t.Fatalf("settings case %q, %s: %s", sc.name, protocol, tg.describe(err))
+			if overBudget() {
+				t.Fatalf("settings case %q, %s: %s", sc.name, protocol, errBudget)
 			}
+			if err := checkSettings(conn, sc.settings); err != nil {
+				// The case is left out: its name would not describe its connection.
+				t.Errorf("settings case %q, %s, left out: %s", sc.name, protocol, tg.describe(err))
+				continue
+			}
+			conns[key{group: sc.name, protocol: protocol}] = conn
 			// Warm-up cycle, not recorded.
 			if _, err := cycle(nil, sc.name, protocol, conn, fmt.Sprintf("warmup_%s", protocol)); err != nil {
 				tg.errorf(t, "warm-up: %s", err)
@@ -732,8 +799,20 @@ cycles:
 		for _, sc := range cases {
 			for _, protocol := range protocols {
 				k := key{group: sc.name, protocol: protocol}
+				conn := conns[k]
+				if conn == nil {
+					continue
+				}
+				// The connection was idle while the other cases ran. An HTTP connection that
+				// is idle for longer than the keep-alive timeout of the server is closed. The
+				// ping, not recorded, opens a new connection before the cycle, so that the
+				// cycle times do not include it.
+				var notRecorded *recorder
+				if err := notRecorded.timed(sc.name, protocol, "ping", func(ctx context.Context) error { return conn.Ping(ctx) }); err != nil && !errors.Is(err, errBudget) {
+					t.Logf("%s, %s, iteration %d, ping: %s", sc.name, protocol, i, tg.describe(err))
+				}
 				table := fmt.Sprintf("probe_%s_%d", protocol, i)
-				rows, err := cycle(rec, sc.name, protocol, conns[k], table)
+				rows, err := cycle(rec, sc.name, protocol, conn, table)
 				if errors.Is(err, errBudget) {
 					stopped = fmt.Sprintf("the run took more than %s", runBudget)
 					break cycles
@@ -884,7 +963,8 @@ func earlierJobReport(t *testing.T, tg target, conn driver.Conn) string {
 			groupBy: `extract(current_database, '^clickhouse-go-([a-z_]+)-')`,
 		},
 	}
-	fmt.Fprintf(&report, "\n### Server time of the Go 1.26 job of run 49557043317, a run of PR #2340 (%s to %s UTC)\n", earlierJobStart, earlierJobEnd)
+	fmt.Fprintf(&report, "\n### Server time of the Go 1.26 job of run 49557043317, a run of PR #2340 (%s to %s UTC)\n\n", earlierJobStart, earlierJobEnd)
+	report.WriteString("Only the queries in the test databases (clickhouse-go-<test set>-...): not CREATE and DROP DATABASE, and not the connections to the default database.\n")
 	for _, q := range queries {
 		query := fmt.Sprintf(`
 			SELECT
@@ -899,7 +979,7 @@ func earlierJobReport(t *testing.T, tg target, conn driver.Conn) string {
 			ORDER BY total_s DESC`, q.groupBy, source, where)
 		fmt.Fprintf(&report, "\n%s:\n\n| name | queries | p50 ms | p90 ms | total s |\n|---|---|---|---|---|\n", q.title)
 		err := func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+			ctx, cancel := queryContext(3 * time.Minute)
 			defer cancel()
 			rows, err := conn.Query(ctx, query)
 			if err != nil {
