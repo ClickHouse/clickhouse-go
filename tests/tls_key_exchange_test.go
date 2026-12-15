@@ -36,13 +36,24 @@ const (
 var hybridKeyExchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
 
 // defaultModeKeyExchanges are the key exchanges that pass when strict mode is
-// off: the hybrid ones, and the classical ones that a server can select from
-// the key shares of a client with the default settings of crypto/tls. That
-// client sends a share for X25519MLKEM768 and one classical share: X25519, or
-// P-384 in the Go releases that send P-384 in place of X25519 (for example
-// Go 1.26.12; GODEBUG tlsdemote256ecc). X25519 is also the classical fallback
-// of ClickHouse Cloud. A client that offers only P-256 or P-521 fails.
+// off with no HelloRetryRequest: the hybrid ones, and the classical ones that
+// a server can select from the key shares of a client with the default
+// settings of crypto/tls. That client sends a share for X25519MLKEM768 and one
+// classical share: X25519, or P-384 in the Go releases that send P-384 in
+// place of X25519 (for example Go 1.26.12; GODEBUG tlsdemote256ecc). X25519 is
+// also the classical fallback of ClickHouse Cloud.
 var defaultModeKeyExchanges = append(slices.Clone(hybridKeyExchanges), tls.X25519, tls.CurveP384)
+
+// defaultModeAccepts reports whether a TLS 1.3 handshake passes when strict
+// mode is off. Another classical group passes only after a HelloRetryRequest,
+// because then the server asked for it from the groups that the client
+// offers. With no HelloRetryRequest, the server selected the group of a key
+// share of the client, so a client that sends only a P-256 or a P-521 share
+// fails.
+func defaultModeAccepts(state tls.ConnectionState) bool {
+	return slices.Contains(defaultModeKeyExchanges, state.CurveID) ||
+		(state.HelloRetryRequest && state.CurveID != 0)
+}
 
 // cloudHostName matches a ClickHouse Cloud host name, for example in the
 // names of a certificate.
@@ -62,8 +73,8 @@ var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.
 // server can allow only TLS 1.2.
 //
 // Each connect and ping must make exactly one TLS connection, with TLS 1.3.
-// The test passes with the hybrid group X25519MLKEM768 and with the classical
-// fallbacks in defaultModeKeyExchanges, because the server selects the group:
+// The test passes with the hybrid group X25519MLKEM768 and with a classical
+// group that defaultModeAccepts allows, because the server selects the group:
 // an endpoint that does not offer the hybrid group yet must not fail the
 // test. In strict mode, the key exchange must be hybrid.
 //
@@ -205,8 +216,8 @@ func TestTLSKeyExchange(t *testing.T) {
 				case strict && !slices.Contains(hybridKeyExchanges, state.CurveID):
 					t.Fatalf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768 (%s=1)",
 						group, envExpectHybridKEX)
-				case !slices.Contains(defaultModeKeyExchanges, state.CurveID):
-					t.Fatalf("key exchange group is %s, want a hybrid post-quantum group such as X25519MLKEM768, or X25519 or CurveP384",
+				case !defaultModeAccepts(state):
+					t.Fatalf("key exchange group is %s with no HelloRetryRequest, want a hybrid post-quantum group such as X25519MLKEM768, or X25519 or CurveP384",
 						group)
 				}
 			})
@@ -442,13 +453,16 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			require.Equal(t, tt.want, describeConnectionError(tt.err, "abc123.us-east-2.aws.clickhouse.cloud", "default", "pw-secret"))
 		}
 	})
-	t.Run("defaultModeKeyExchanges", func(t *testing.T) {
+	t.Run("defaultModeAccepts", func(t *testing.T) {
 		for _, id := range []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.X25519, tls.CurveP384} {
-			require.Contains(t, defaultModeKeyExchanges, id, id.String())
+			require.True(t, defaultModeAccepts(tls.ConnectionState{CurveID: id}), id.String())
+			require.True(t, defaultModeAccepts(tls.ConnectionState{CurveID: id, HelloRetryRequest: true}), id.String())
 		}
 		for _, id := range []tls.CurveID{tls.CurveP256, tls.CurveP521} {
-			require.NotContains(t, defaultModeKeyExchanges, id, id.String())
+			require.False(t, defaultModeAccepts(tls.ConnectionState{CurveID: id}), id.String())
+			require.True(t, defaultModeAccepts(tls.ConnectionState{CurveID: id, HelloRetryRequest: true}), id.String())
 		}
+		require.False(t, defaultModeAccepts(tls.ConnectionState{HelloRetryRequest: true}))
 	})
 	t.Run("hybridSupport", func(t *testing.T) {
 		for _, tt := range []struct {
