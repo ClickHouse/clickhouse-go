@@ -118,7 +118,7 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 //
 // Each connect and ping must make exactly one TLS connection, with TLS 1.3
 // and a hybrid post-quantum key exchange, such as X25519MLKEM768. Over HTTPS,
-// it must also make exactly one TCP connection. A server
+// the requests of the ping must also make exactly one TCP connection. A server
 // that selects a classical group fails the test, so it fails until the Cloud
 // rollout of the hybrid group reaches the service. While the rollout reaches
 // only a part of the connections, the test can fail on one run and pass on
@@ -223,8 +223,9 @@ func TestTLSKeyExchange(t *testing.T) {
 				}
 				// The ping has a deadline, because the transport of OpenDB over
 				// HTTPS has no timeout for the TLS handshake. Each try of the
-				// client to connect again has the same deadline, and makes one more
-				// connection, which fails the test.
+				// client to connect again has the same deadline. Such a try fails
+				// the test when it completes a TLS handshake, and over HTTPS also
+				// when it does not.
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				defer cancel()
 				// VerifyConnection does not see a try that ends before the
@@ -233,7 +234,8 @@ func TestTLSKeyExchange(t *testing.T) {
 				// of the ping context also counts the TCP connections and the TLS
 				// handshakes that the transport of the client makes for the
 				// requests of the ping. The trace does not change the transport.
-				// The native dial takes no context, so it has no trace.
+				// The TLS dial of the native protocol gets no context, so it has no
+				// trace.
 				var connections connectionTrace
 				if useHTTP {
 					ctx = httptrace.WithClientTrace(ctx, connections.clientTrace())
@@ -283,7 +285,7 @@ type connectionTrace struct {
 
 // clientTrace returns the trace for httptrace.WithClientTrace. A dial can try
 // more than one address, so only a dial with no error counts as a TCP
-// connection.
+// connection. When IPv4 and IPv6 both connect in the same dial, both count.
 func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
 		ConnectDone: func(_, _ string, err error) {
@@ -769,6 +771,26 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		require.NoError(t, err)
 		closedAddr := closed.Addr().String()
 		require.NoError(t, closed.Close())
+		// A server that stops each TLS handshake after the ClientHello.
+		stopper, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		var stopped sync.WaitGroup
+		stopped.Add(1)
+		go func() {
+			defer stopped.Done()
+			for {
+				conn, err := stopper.Accept()
+				if err != nil {
+					return // the listener is closed
+				}
+				if _, err := conn.Read(make([]byte, 512)); err != nil {
+					t.Errorf("read the ClientHello: %v", err)
+				}
+				if err := conn.Close(); err != nil {
+					t.Errorf("close: %v", err)
+				}
+			}
+		}()
 		// The same kind of transport as the client: its own DialContext and TLS
 		// configuration.
 		transport := &http.Transport{
@@ -788,23 +810,34 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			}
 			return resp.Body.Close()
 		}
+		// A request step, or with no URL, a close of the idle connections.
+		type step struct {
+			url     string
+			wantErr bool
+		}
+		ok := step{url: server.URL}
+		closeIdle := step{}
 		for _, tt := range []struct {
-			name          string
-			urls          []string
-			wantTCP       int64
-			wantTLS       int64
-			wantDialError bool
+			name             string
+			steps            []step
+			wantTCP, wantTLS int64
 		}{
-			{"two requests on one connection", []string{server.URL, server.URL}, 1, 1, false},
-			{"plain HTTP to the TLS port", []string{"http://" + server.Listener.Addr().String()}, 1, 0, false},
-			{"refused", []string{"https://" + closedAddr}, 0, 0, true},
+			{"two requests on one connection", []step{ok, ok}, 1, 1},
+			{"two connections", []step{ok, closeIdle, ok}, 2, 2},
+			{"a TLS handshake that the server stops, then a request", []step{{"https://" + stopper.Addr().String(), true}, ok}, 2, 2},
+			{"plain HTTP to the TLS port, then a request", []step{{"http://" + server.Listener.Addr().String(), false}, ok}, 2, 1},
+			{"refused", []step{{"https://" + closedAddr, true}}, 0, 0},
 		} {
 			transport.CloseIdleConnections()
 			var c connectionTrace
 			ctx := httptrace.WithClientTrace(context.Background(), c.clientTrace())
-			for _, url := range tt.urls {
-				err := get(ctx, url)
-				if tt.wantDialError {
+			for _, s := range tt.steps {
+				if s.url == "" {
+					transport.CloseIdleConnections()
+					continue
+				}
+				err := get(ctx, s.url)
+				if s.wantErr {
 					require.Error(t, err, tt.name)
 				} else {
 					require.NoError(t, err, tt.name)
@@ -813,6 +846,8 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			require.Equal(t, tt.wantTCP, c.tcp.Load(), tt.name)
 			require.Equal(t, tt.wantTLS, c.tls.Load(), tt.name)
 		}
+		require.NoError(t, stopper.Close())
+		stopped.Wait()
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
 		// The table must describe the runtime that runs the tests.
