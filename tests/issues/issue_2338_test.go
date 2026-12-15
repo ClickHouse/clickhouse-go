@@ -28,9 +28,9 @@ func Test2338(t *testing.T) {
 	require.NoError(t, err)
 	conn, err := clickhouse_tests.GetConnectionTCP(testSet, nil, nil, nil)
 	require.NoError(t, err)
+	clickhouse_tests.CleanupNativeConn(t, conn)
 	var version string
 	require.NoError(t, conn.QueryRow(context.Background(), "SELECT version()").Scan(&version))
-	require.NoError(t, conn.Close())
 	want := proto.ParseVersion(version)
 
 	t.Setenv("CLICKHOUSE_USE_DOCKER", "false")
@@ -75,7 +75,7 @@ func Test2338(t *testing.T) {
 	for range 3 {
 		conn, err := clickhouse_tests.GetConnectionTCP(testSet, nil, nil, nil)
 		require.NoError(t, err)
-		require.NoError(t, conn.Close())
+		clickhouse_tests.CleanupNativeConn(t, conn)
 	}
 	other, err := clickhouse_tests.GetTestEnvironment(testSet + "-other")
 	require.NoError(t, err)
@@ -114,6 +114,9 @@ func Test2338(t *testing.T) {
 		require.NoError(t, err)
 		t.Setenv("CLICKHOUSE_HOST", slowHost)
 		t.Setenv("CLICKHOUSE_PORT", slowPort)
+		// The request to the slow server must last longer than the 5 s wait for the call for
+		// the known server below.
+		t.Setenv("CLICKHOUSE_DIAL_TIMEOUT", "30")
 		slowErr := make(chan error, 1)
 		// The goroutine ends when its call returns, after held is closed below.
 		go func() {
@@ -123,6 +126,7 @@ func Test2338(t *testing.T) {
 		require.NoError(t, slow.(*net.TCPListener).SetDeadline(time.Now().Add(10*time.Second)))
 		held, err := slow.Accept()
 		require.NoError(t, err)
+		t.Cleanup(func() { held.Close() })
 
 		// The call for the known server does not wait for the request to the slow server.
 		t.Setenv("CLICKHOUSE_HOST", host)
