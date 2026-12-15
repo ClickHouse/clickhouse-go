@@ -478,17 +478,15 @@ func envFlag(t *testing.T, name string) bool {
 }
 
 // describeConnectionError returns the text of an error of a connection for a
-// test failure. A server error gives only its code, and an HTTP error with no
-// server error only its status, because the message of the server can name
-// the user or the identity provider. Other errors, such as the errors of the
-// TLS handshake, give their message with the redactions of
-// redactConnectionError.
+// test failure. A server error gives only its numeric code, and an HTTP error
+// with no server error only its status, because the message of the server can
+// name the user or the identity provider. The code name is not given either:
+// over HTTP, the client takes it from the message when the response has no
+// name header. Other errors, such as the errors of the TLS handshake, give
+// their message with the redactions of redactConnectionError.
 func describeConnectionError(err error, host, user, password string) string {
 	var exception *clickhouse.Exception
 	if errors.As(err, &exception) {
-		if exception.CodeName != "" {
-			return fmt.Sprintf("server error code %d (%s)", exception.Code, exception.CodeName)
-		}
 		return fmt.Sprintf("server error code %d", exception.Code)
 	}
 	var httpErr *clickhouse.HTTPError
@@ -669,9 +667,10 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			err  error
 			want string
 		}{
-			{exception, "server error code 516 (AUTHENTICATION_FAILED)"},
-			{&clickhouse.Exception{Code: 999999, Message: "default: failed"}, "server error code 999999"},
-			{fmt.Errorf("failed to query server hello info: %w", &clickhouse.HTTPError{StatusCode: 403, Err: exception}), "server error code 516 (AUTHENTICATION_FAILED)"},
+			{exception, "server error code 516"},
+			// A code name that the client took from the message of the server.
+			{&clickhouse.Exception{Code: 516, CodeName: "ACME_ADMIN", Message: "default: Authentication failed (ACME_ADMIN)"}, "server error code 516"},
+			{fmt.Errorf("failed to query server hello info: %w", &clickhouse.HTTPError{StatusCode: 403, Err: exception}), "server error code 516"},
 			{&clickhouse.HTTPError{StatusCode: 503, Err: errors.New("Service Unavailable: default at db.example.com")}, "HTTP status 503"},
 			{errors.New(`Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443": dial tcp 203.0.113.7:8443: i/o timeout`), `Post "https://<redacted>:8443": dial tcp <redacted>: i/o timeout`},
 		} {
