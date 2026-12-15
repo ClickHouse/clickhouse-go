@@ -45,15 +45,16 @@ var hybridKeyExchanges = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768
 // settings, they are X25519MLKEM768 and one classical share, which a Go
 // release can change (Go 1.26.11 and Go 1.27.4 send X25519, Go 1.26.12 and Go
 // 1.27.5 send P-384). FIPS 140-3 mode and GODEBUG settings such as tlsmlkem=0
-// change them too. The handshake passes
-// with a hybrid group, with the group of a default key share, and with
-// another group only after a HelloRetryRequest: a server usually sends it to
-// ask for a group of the client's list that has no key share (it can also
-// send it with a cookie only). With no HelloRetryRequest, the server selected
-// the group of a key share of the client, so a client that sends another
-// classical share fails. The state cannot show which groups the client
-// offers: a client that offers only classical groups can pass after a
-// HelloRetryRequest. Strict mode fails it.
+// change them too.
+//
+// The handshake passes with a hybrid group, with the group of a default key
+// share, and with another group only after a HelloRetryRequest: a server
+// usually sends it to ask for a group of the client's list that has no key
+// share (it can also send it with a cookie only). With no HelloRetryRequest,
+// the server selected the group of a key share of the client, so a client
+// that sends another classical share fails. The state cannot show which
+// groups the client offers: a client that offers only classical groups can
+// pass after a HelloRetryRequest. Strict mode fails it.
 func defaultModeAccepts(state tls.ConnectionState, defaultKeyShares []tls.CurveID) bool {
 	return slices.Contains(hybridKeyExchanges, state.CurveID) ||
 		(state.CurveID != 0 && slices.Contains(defaultKeyShares, state.CurveID)) ||
@@ -68,6 +69,14 @@ var cloudHostName = regexp.MustCompile(`(?i)[a-z0-9*.-]+\.(clickhouse\.cloud|cli
 // connection: an IPv4 address, or an IPv6 address in brackets. A version such
 // as 26.11.7.10 has no port, so it does not match.
 var ipAddress = regexp.MustCompile(`\b\d{1,3}(?:\.\d{1,3}){3}:\d+|\[[0-9A-Fa-f:.]+(?:%[^\]\s]+)?\]:\d+`)
+
+// urlText matches a URL, as in the error of an HTTP request. The URL of a
+// redirect can name another host and a user.
+var urlText = regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://[^\s"']+`)
+
+// dottedName matches a word with a dot, such as a host name, a certificate
+// name or an IPv4 address with no port.
+var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 
 // TestTLSKeyExchange connects to the server over native TLS and over HTTPS,
 // with the default key exchange settings of crypto/tls: through Open and
@@ -117,7 +126,7 @@ func TestTLSKeyExchange(t *testing.T) {
 	// a change of that configuration cannot also change what passes.
 	var defaultKeyShares []tls.CurveID
 	if !strict {
-		defaultKeyShares = plainKeyShares(t)
+		defaultKeyShares = plainDefaultHello(t).KeyShares
 	}
 
 	optionsFromEnv := func(t *testing.T, useHTTP bool) *clickhouse.Options {
@@ -250,9 +259,9 @@ func suiteEnvironment(t *testing.T) ClickHouseTestEnvironment {
 	return env
 }
 
-// plainKeyShares returns the groups of the key shares that a plain crypto/tls
-// client with the default settings sends in its ClientHello.
-func plainKeyShares(t *testing.T) []tls.CurveID {
+// plainDefaultHello returns the groups of the ClientHello that a plain
+// crypto/tls client with the default settings sends.
+func plainDefaultHello(t *testing.T) clientHello {
 	t.Helper()
 	hellos := recordClientHellos(t, func(ctx context.Context, addr string) error {
 		_, err := (&tls.Dialer{Config: &tls.Config{ServerName: "localhost"}}).DialContext(ctx, "tcp", addr)
@@ -260,7 +269,7 @@ func plainKeyShares(t *testing.T) []tls.CurveID {
 	})
 	require.Len(t, hellos, 1)
 	require.NotEmpty(t, hellos[0].KeyShares)
-	return hellos[0].KeyShares
+	return hellos[0]
 }
 
 // clientHello holds the groups of a ClientHello: the offered groups
@@ -516,11 +525,12 @@ func describeConnectionError(err error, host, user, password string) string {
 	return redactConnectionError(err.Error(), host, user, password)
 }
 
-// redactConnectionError removes the host, the user, the password, the names
-// of ClickHouse Cloud hosts and the IP addresses of connections from the
-// message of an error. It removes the host in any letter case and with no
-// trailing dot. It removes the user only as a whole word, because the
-// built-in user default is also a part of words such as default_format.
+// redactConnectionError removes the host, the user, the password, URLs, the
+// names of ClickHouse Cloud hosts, the IP addresses of connections and every
+// other word with a dot from the message of an error. It removes the host in
+// any letter case and with no trailing dot. It removes the user only as a
+// whole word, because the built-in user default is also a part of words such
+// as default_format.
 func redactConnectionError(msg, host, user, password string) string {
 	if name := strings.TrimSuffix(host, "."); name != "" {
 		msg = regexp.MustCompile(`(?i)`+regexp.QuoteMeta(name)).ReplaceAllLiteralString(msg, "<redacted>")
@@ -536,8 +546,10 @@ func redactConnectionError(msg, host, user, password string) string {
 			msg = word.ReplaceAllString(msg, "${1}<redacted>${2}")
 		}
 	}
+	msg = urlText.ReplaceAllString(msg, "<redacted>")
 	msg = cloudHostName.ReplaceAllString(msg, "<redacted>")
-	return ipAddress.ReplaceAllString(msg, "<redacted>")
+	msg = ipAddress.ReplaceAllString(msg, "<redacted>")
+	return dottedName.ReplaceAllString(msg, "<redacted>")
 }
 
 // godebugSettings returns the GODEBUG settings of the test binary: the
@@ -646,7 +658,20 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			{
 				msg:  `Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443?default_format=Native": dial tcp 203.0.113.7:8443: i/o timeout`,
 				user: "default",
-				want: `Post "https://<redacted>:8443?default_format=Native": dial tcp <redacted>: i/o timeout`,
+				want: `Post "<redacted>": dial tcp <redacted>: i/o timeout`,
+			},
+			{
+				// A redirect to another host, with a user in the URL.
+				msg:  `Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443/": Post "https://admin:pw2@other-host.example.net/x?user=admin": dial tcp 198.51.100.4:443: connect: connection refused`,
+				user: "default",
+				want: `Post "<redacted>": Post "<redacted>": dial tcp <redacted>: connect: connection refused`,
+			},
+			{
+				// Names with a dot that are not the host: a certificate name, an
+				// IP address with no port, a version.
+				msg:  "x509: certificate is valid for proxy.internal.example, not default; lookup: 198.51.100.4; server 26.11.7.10",
+				user: "default",
+				want: "x509: certificate is valid for <redacted>, not <redacted>; lookup: <redacted>; server <redacted>",
 			},
 			{
 				msg:  "code: 516, message: default: Authentication failed: password is incorrect, or there is no user with such name (pw-secret)",
@@ -692,7 +717,7 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			{&clickhouse.Exception{Code: 516, CodeName: "ACME_ADMIN", Message: "default: Authentication failed (ACME_ADMIN)"}, "server error code 516"},
 			{fmt.Errorf("failed to query server hello info: %w", &clickhouse.HTTPError{StatusCode: 403, Err: exception}), "server error code 516"},
 			{&clickhouse.HTTPError{StatusCode: 503, Err: errors.New("Service Unavailable: default at db.example.com")}, "HTTP status 503"},
-			{errors.New(`Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443": dial tcp 203.0.113.7:8443: i/o timeout`), `Post "https://<redacted>:8443": dial tcp <redacted>: i/o timeout`},
+			{errors.New(`Post "https://abc123.us-east-2.aws.clickhouse.cloud:8443": dial tcp 203.0.113.7:8443: i/o timeout`), `Post "<redacted>": dial tcp <redacted>: i/o timeout`},
 		} {
 			require.Equal(t, tt.want, describeConnectionError(tt.err, "abc123.us-east-2.aws.clickhouse.cloud", "default", "pw-secret"))
 		}
@@ -772,18 +797,6 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			_, err = keyShareGroups(append([]byte{22, 3, 1, byte(len(half) >> 8), byte(len(half))}, half...))
 			require.Error(t, err)
 		}
-		// A plain client with the default settings offers more groups than it
-		// sends key shares for, also in FIPS 140-3 mode and with GODEBUG
-		// settings that remove groups. plainKeyShares gives these key shares.
-		hellos := recordClientHellos(t, dial(&tls.Config{ServerName: "localhost"}))
-		require.Len(t, hellos, 1)
-		offered, shares := hellos[0].SupportedCurves, hellos[0].KeyShares
-		require.Subset(t, offered, shares)
-		require.Less(t, len(shares), len(offered), "key shares %v, offered groups %v", shares, offered)
-		require.Equal(t, shares, plainKeyShares(t))
-		if slices.Contains(offered, tls.X25519MLKEM768) {
-			require.Contains(t, shares, tls.X25519MLKEM768)
-		}
 		for _, data := range [][]byte{
 			nil,
 			{22, 3, 1, 0, 9},    // a record that the data does not hold
@@ -791,6 +804,27 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		} {
 			_, err := keyShareGroups(data)
 			require.Error(t, err, "%v", data)
+		}
+		// The ClientHello of a plain client with the default settings, which
+		// plainDefaultHello must give. GODEBUG settings can remove all its
+		// groups, or all but one.
+		defaultConfig := &tls.Config{ServerName: "localhost"}
+		if hello, clientErr := plainClientHello(t, defaultConfig); hello == nil {
+			t.Logf("skip the default settings: crypto/tls sends no ClientHello (%v)", clientErr)
+			return
+		}
+		hellos := recordClientHellos(t, dial(defaultConfig))
+		require.Len(t, hellos, 1)
+		require.Equal(t, hellos[0], plainDefaultHello(t))
+		offered, shares := hellos[0].SupportedCurves, hellos[0].KeyShares
+		require.Subset(t, offered, shares)
+		// crypto/tls sends at most two key shares, so with more offered groups
+		// the recorder must not give the offered groups.
+		if len(offered) > 2 {
+			require.Less(t, len(shares), len(offered), "key shares %v, offered groups %v", shares, offered)
+		}
+		if slices.Contains(offered, tls.X25519MLKEM768) {
+			require.Contains(t, shares, tls.X25519MLKEM768)
 		}
 	})
 	t.Run("hybridSupport", func(t *testing.T) {
