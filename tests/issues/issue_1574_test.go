@@ -206,18 +206,25 @@ func issue1574PrepareTable(t *testing.T, ctx context.Context, adminDB *sql.DB, t
 	})
 }
 
+// issue1574Context returns a context with a deadline of its own for one subtest, so the
+// time that the earlier subtests took does not count against it.
+func issue1574Context(t *testing.T) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 	env, err := GetIssuesTestEnvironment()
 	require.NoError(t, err)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
 
 	for _, protocol := range []clickhouse.Protocol{clickhouse.Native, clickhouse.HTTP} {
 		t.Run(fmt.Sprintf("%s Protocol", protocol), func(t *testing.T) {
 			adminDB := issue1574OpenAdminDB(t, env, protocol)
 
 			t.Run("ExecContext does not retry after query sent", func(t *testing.T) {
+				ctx := issue1574Context(t)
 				table := fmt.Sprintf("issue_1574_exec_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
 				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
@@ -237,6 +244,7 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 
 			t.Run("ExecContext async insert does not retry after query sent", func(t *testing.T) {
 				t.Setenv("CLICKHOUSE_QUORUM_INSERT", "0")
+				ctx := issue1574Context(t)
 				table := fmt.Sprintf("issue_1574_async_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
 				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
@@ -256,6 +264,7 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 			})
 
 			t.Run("QueryContext does not retry after query sent", func(t *testing.T) {
+				ctx := issue1574Context(t)
 				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
 				conn.startBreakOnRead()
 
@@ -269,6 +278,7 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 			})
 
 			t.Run("QueryContext without result set runs once and keeps the connection", func(t *testing.T) {
+				ctx := issue1574Context(t)
 				table := fmt.Sprintf("issue_1574_noresult_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
 				db, _, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
@@ -290,6 +300,7 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 			})
 
 			t.Run("PrepareContext does not retry after query sent", func(t *testing.T) {
+				ctx := issue1574Context(t)
 				table := fmt.Sprintf("issue_1574_prepare_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
 				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
@@ -305,6 +316,7 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 			})
 
 			t.Run("Commit returns original error after batch sent", func(t *testing.T) {
+				ctx := issue1574Context(t)
 				table := fmt.Sprintf("issue_1574_commit_%s", protocol)
 				issue1574PrepareTable(t, ctx, adminDB, table)
 				db, conn, dials := issue1574OpenFaultDB(t, ctx, env, protocol)
@@ -330,10 +342,11 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 
 			t.Run("Pre-write failure before any bytes sent still retries", func(t *testing.T) {
 				table := fmt.Sprintf("issue_1574_prewrite_%s", protocol)
-				issue1574PrepareTable(t, ctx, adminDB, table)
+				issue1574PrepareTable(t, issue1574Context(t), adminDB, table)
 
-				runPreWriteCase := func(t *testing.T, op func(db *sql.DB) error) {
+				runPreWriteCase := func(t *testing.T, op func(ctx context.Context, db *sql.DB) error) {
 					t.Helper()
+					ctx := issue1574Context(t)
 					var (
 						dialCount    atomic.Int32
 						failNextDial atomic.Bool
@@ -364,7 +377,7 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 						failNextDial.Store(true)
 					}
 
-					require.NoError(t, op(db))
+					require.NoError(t, op(ctx, db))
 					if protocol == clickhouse.Native {
 						assert.Equal(t, int32(2), dialCount.Load())
 					} else {
@@ -373,21 +386,21 @@ func Test1574_NoRetryAfterQuerySent(t *testing.T) {
 				}
 
 				t.Run("ExecContext", func(t *testing.T) {
-					runPreWriteCase(t, func(db *sql.DB) error {
+					runPreWriteCase(t, func(ctx context.Context, db *sql.DB) error {
 						_, err := db.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s VALUES (42, 1)", table))
 						return err
 					})
 				})
 
 				t.Run("QueryContext", func(t *testing.T) {
-					runPreWriteCase(t, func(db *sql.DB) error {
+					runPreWriteCase(t, func(ctx context.Context, db *sql.DB) error {
 						var v uint64
 						return db.QueryRowContext(ctx, "SELECT 1").Scan(&v)
 					})
 				})
 
 				t.Run("PrepareContext", func(t *testing.T) {
-					runPreWriteCase(t, func(db *sql.DB) error {
+					runPreWriteCase(t, func(ctx context.Context, db *sql.DB) error {
 						stmt, err := db.PrepareContext(ctx, fmt.Sprintf("INSERT INTO %s (a, b) VALUES (?, ?)", table))
 						if err != nil {
 							return err
