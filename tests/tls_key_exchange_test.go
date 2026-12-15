@@ -169,7 +169,8 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // configuration whose VerifyPeerCertificate returns an error, then with one
 // whose VerifyConnection returns an error. Each of these two connects must
 // fail with the error of the callback, call the callback once, and leave the
-// configuration and the options as they were.
+// configuration and the options as they were. Over HTTPS, each of them must
+// also make one TCP connection and start one TLS handshake.
 //
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients, and the key client for the
@@ -487,10 +488,14 @@ func (r *handshakeRecorder) handshakes() []tls.ConnectionState {
 // copies, element by element and also the lists and maps in them, so a change
 // in place, such as a new order of a list or a new entry of a map, is a change.
 // A certificate pool is a copy made with CertPool.Clone, so a certificate that
-// is added to the pool is a change. Another pointer is given by its address and
-// by the value that it points to (for a struct, its exported fields, in the same
-// way), so a change in place through the pointer is a change too. A function is
-// given by the address of its code: a field that is set or cleared, or that gets
+// is added to the pool is a change. Another pointer field, also of a struct
+// that a pointer field points to, is given by its address and by the value that
+// it points to (for a struct, its exported fields, in the same way), so a
+// change in place through the pointer is a change too. A pointer in an element
+// of a list, of a map or of a struct value is compared with reflect.DeepEqual:
+// the same pointer is always the same there, but the TLS configurations and
+// the options of TestTLSKeyExchange have no such pointer. A function is given
+// by the address of its code: a field that is set or cleared, or that gets
 // another pointer or function, is a change. Another closure of the
 // same function literal is not. An interface is given by its dynamic value: a
 // value that holds a function, such as a struct with a function field, always
@@ -1841,6 +1846,16 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 		now, nowSet := os.LookupEnv("GODEBUG")
 		if value != now || set != nowSet {
 			t.Error("the GODEBUG variable of the process is not the one that the process got at its start")
+		}
+		if _, err := os.Stat("/proc/self/environ"); err != nil {
+			t.Log("no /proc/self/environ: execGODEBUG gives the variable as it is now")
+			return
+		}
+		// A change of the variable does not change what execGODEBUG returns. A
+		// key that Go does not know has no effect.
+		t.Setenv("GODEBUG", "polyglotunknownsetting=1")
+		if changed, changedSet := execGODEBUG(); changed != value || changedSet != set {
+			t.Error("execGODEBUG returns the GODEBUG variable as it is now, not as the process got it at its start")
 		}
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
