@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"net/http/httptrace"
 	"os"
+	"reflect"
 	"regexp"
 	"runtime"
 	"runtime/debug"
@@ -130,6 +131,11 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // the next one. On a Go release that has no hybrid support by
 // goHybridSupport, the key exchange must be classical.
 //
+// The client must also verify the certificate of the server. After the
+// handshake, the TLS configuration of the test, the GODEBUG variable and the
+// key exchange of the runtime must be the same as before, because a pool of
+// the client gives them to each later connection.
+//
 // The test logs one PQ-TLS line for each TLS connection, with the same keys
 // as the tests of the other ClickHouse clients, and the key client for the
 // entry point. No message of the test names the host, the user or the
@@ -150,6 +156,7 @@ func TestTLSKeyExchange(t *testing.T) {
 	}
 	goVersion := runtime.Version()
 	hybridSupport := expectedHybridSupport(goVersion)
+	godebug, godebugSet := os.LookupEnv("GODEBUG")
 	// A runtime that does not do what the table says fails the test, but the
 	// connections below still run, so that their PQ-TLS lines show what they
 	// negotiate.
@@ -226,6 +233,7 @@ func TestTLSKeyExchange(t *testing.T) {
 					states = append(states, state)
 					return nil
 				}
+				settings := tlsSettings(opts.TLS)
 				// The ping has a deadline, because the transport of OpenDB over
 				// HTTPS has no timeout for the TLS handshake. Each try of the
 				// client to connect again has the same deadline. Such a try fails
@@ -274,6 +282,21 @@ func TestTLSKeyExchange(t *testing.T) {
 				if tcp, started := connections.tcp.Load(), connections.tls.Load(); useHTTP && (tcp != 1 || started != 1) {
 					t.Fatalf("the HTTP transport of the client made %d TCP connections and started %d TLS handshakes for one connect and ping, want 1 and 1", tcp, started)
 				}
+				// These checks come before the check of the group, so that a
+				// server that selects a classical group does not hide them.
+				if len(handshakes[0].VerifiedChains) == 0 {
+					t.Error("the client did not verify the certificate of the server")
+				}
+				if changed := changedTLSSettings(settings, tlsSettings(opts.TLS)); len(changed) > 0 {
+					t.Errorf("the client changed the TLS configuration of the test: %s", strings.Join(changed, ", "))
+				}
+				if value, set := os.LookupEnv("GODEBUG"); value != godebug || set != godebugSet {
+					t.Error("the client changed the GODEBUG variable of the process")
+				}
+				group, err := hybridHandshakeProbe(t)
+				if err := checkHybridSupport(goVersion, hybridSupport, group, err); err != nil {
+					t.Errorf("after the handshake: %v", err)
+				}
 				if err := checkKeyExchange(handshakes[0], hybridSupport); err != nil {
 					t.Fatal(err)
 				}
@@ -304,6 +327,39 @@ func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
 			c.tls.Add(1)
 		},
 	}
+}
+
+// tlsSettings returns the settings of a TLS configuration that decide what a
+// client offers and how it checks the server, by name. Lists are copies, so a
+// change of a list in place is a change.
+func tlsSettings(c *tls.Config) map[string]any {
+	return map[string]any{
+		"Certificates":                   len(c.Certificates),
+		"CipherSuites":                   slices.Clone(c.CipherSuites),
+		"CurvePreferences":               slices.Clone(c.CurvePreferences),
+		"EncryptedClientHelloConfigList": slices.Clone(c.EncryptedClientHelloConfigList),
+		"InsecureSkipVerify":             c.InsecureSkipVerify,
+		"MaxVersion":                     c.MaxVersion,
+		"MinVersion":                     c.MinVersion,
+		"NextProtos":                     slices.Clone(c.NextProtos),
+		"RootCAs":                        c.RootCAs,
+		"ServerName":                     c.ServerName,
+		"SessionTicketsDisabled":         c.SessionTicketsDisabled,
+	}
+}
+
+// changedTLSSettings returns the sorted names of the settings of tlsSettings
+// that differ. It returns no values, because a value such as ServerName can
+// name a host.
+func changedTLSSettings(before, after map[string]any) []string {
+	var changed []string
+	for name, value := range before {
+		if !reflect.DeepEqual(value, after[name]) {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 // checkKeyExchange checks the TLS handshake of a connection: TLS 1.3, and a
@@ -861,6 +917,41 @@ func TestTLSKeyExchangeLogFields(t *testing.T) {
 			}
 			require.Equal(t, tt.wantTCP, c.tcp.Load(), tt.name)
 			require.Equal(t, tt.wantTLS, c.tls.Load(), tt.name)
+		}
+	})
+	t.Run("changedTLSSettings", func(t *testing.T) {
+		_, roots := localCertificate(t)
+		cert, _ := localCertificate(t)
+		// Clone shares the lists, so each case gets new ones.
+		newConfig := func() *tls.Config {
+			return &tls.Config{
+				CipherSuites:     []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+				CurvePreferences: []tls.CurveID{tls.X25519MLKEM768, tls.X25519},
+				NextProtos:       []string{"http/1.1"},
+			}
+		}
+		require.Empty(t, changedTLSSettings(tlsSettings(newConfig()), tlsSettings(newConfig())))
+		changes := map[string]func(*tls.Config){
+			"Certificates":                   func(c *tls.Config) { c.Certificates = []tls.Certificate{cert} },
+			"CipherSuites":                   func(c *tls.Config) { c.CipherSuites[0], c.CipherSuites[1] = c.CipherSuites[1], c.CipherSuites[0] },
+			"CurvePreferences":               func(c *tls.Config) { c.CurvePreferences[0] = tls.X25519 },
+			"EncryptedClientHelloConfigList": func(c *tls.Config) { c.EncryptedClientHelloConfigList = []byte{0} },
+			"InsecureSkipVerify":             func(c *tls.Config) { c.InsecureSkipVerify = true },
+			"MaxVersion":                     func(c *tls.Config) { c.MaxVersion = tls.VersionTLS12 },
+			"MinVersion":                     func(c *tls.Config) { c.MinVersion = tls.VersionTLS12 },
+			"NextProtos":                     func(c *tls.Config) { c.NextProtos = append(c.NextProtos, "h2") },
+			"RootCAs":                        func(c *tls.Config) { c.RootCAs = roots },
+			"ServerName":                     func(c *tls.Config) { c.ServerName = "localhost" },
+			"SessionTicketsDisabled":         func(c *tls.Config) { c.SessionTicketsDisabled = true },
+		}
+		require.Len(t, changes, len(tlsSettings(newConfig())), "one change for each setting")
+		for name, change := range changes {
+			// The change is made on the configuration itself, after the
+			// settings are read, as a client would make it after a handshake.
+			c := newConfig()
+			before := tlsSettings(c)
+			change(c)
+			require.Equal(t, []string{name}, changedTLSSettings(before, tlsSettings(c)), name)
 		}
 	})
 	t.Run("goHybridSupport", func(t *testing.T) {
