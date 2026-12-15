@@ -33,16 +33,16 @@ import (
 )
 
 // TestTLSKeyExchangeGroup checks the key exchange of the TLS handshake. The
-// client must offer the same groups, and send key shares for the same groups,
-// as a crypto/tls client with the same CurvePreferences: the crypto/tls
-// defaults when the user sets none, else the groups of the user. A copy of the
-// default groups in CurvePreferences can change the key shares only. With the
-// defaults, a server that accepts the hybrid post-quantum group X25519MLKEM768
-// must negotiate it, also when it accepts the classical X25519 too. A server
-// that accepts only X25519 must still get a
-// completed handshake, with X25519. Each connect makes exactly one TLS
-// connection: the client does not try again with other groups when the server
-// refuses its first ClientHello.
+// client must offer the same groups and TLS versions, and send key shares for
+// the same groups, as a crypto/tls client with the same CurvePreferences: the
+// crypto/tls defaults when the user sets none, else the groups of the user. A
+// copy of the default groups in CurvePreferences can change the key shares
+// only. With the defaults, a server that accepts the hybrid post-quantum group
+// X25519MLKEM768 must negotiate it, also when it accepts the classical X25519
+// too. A server that accepts only X25519 must still get a completed handshake,
+// with X25519. Each connect makes exactly one TLS connection: the client does
+// not try again with other groups when the server refuses its first
+// ClientHello.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	const dialTimeout = 5 * time.Second
 	cert, roots := newTLSTestCertificate(t)
@@ -56,9 +56,9 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		{"native", Native, "clickhouse", serveNativeTLSHello},
 		{"http", HTTP, "https", serveHTTPTLSHello},
 	}
-	// Each entry point dials one connection: the TLS handshake and the server
-	// hello. The TLS configuration comes from Options.TLS or from a DSN with
-	// secure=true.
+	// Each entry point makes one TLS connection: the TLS handshake and the
+	// server hello. The TLS configuration comes from Options.TLS or from a DSN
+	// with secure=true.
 	entryPoints := []struct {
 		name string
 		// userTLS is true when the user gives the tls.Config, and can thus set
@@ -94,11 +94,37 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			},
 		},
 		{
+			// The first address refuses the TCP connection, so the client
+			// dials the second address.
+			name:    "Open/Options.TLS/second address",
+			userTLS: true,
+			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
+				return connectOpen(t, &Options{
+					Addr:        []string{refusedAddr(t), addr},
+					Protocol:    protocol,
+					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
+					DialTimeout: dialTimeout,
+				})
+			},
+		},
+		{
 			name:    "OpenDB/Options.TLS",
 			userTLS: true,
 			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
 				return connectSQL(t, OpenDB(&Options{
 					Addr:        []string{addr},
+					Protocol:    protocol,
+					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
+					DialTimeout: dialTimeout,
+				}), dialTimeout)
+			},
+		},
+		{
+			name:    "OpenDB/Options.TLS/second address",
+			userTLS: true,
+			connect: func(t *testing.T, protocol Protocol, _, addr string, curves []tls.CurveID) error {
+				return connectSQL(t, OpenDB(&Options{
+					Addr:        []string{refusedAddr(t), addr},
 					Protocol:    protocol,
 					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: curves},
 					DialTimeout: dialTimeout,
@@ -180,6 +206,12 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			serverGroups: []tls.CurveID{tls.X25519},
 			clientGroups: []tls.CurveID{tls.X25519MLKEM768},
 		},
+		{
+			name:         "user SecP256r1MLKEM768/server two hybrid groups",
+			serverGroups: []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768},
+			clientGroups: []tls.CurveID{tls.SecP256r1MLKEM768},
+			want:         tls.SecP256r1MLKEM768,
+		},
 	}
 
 	for _, c := range cases {
@@ -216,7 +248,7 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 					// a handshake failure, and connect waits for one of the two.
 					offered, negotiated := handshakes.get(t)
 					require.Equal(t, []clientHello{wantOffered}, offered,
-						"groups and key shares of the first ClientHello of each TLS connection: got %v, want [%v]", offered, wantOffered)
+						"first ClientHello of each TLS connection: got %v, want [%v]", offered, wantOffered)
 					if c.want == 0 {
 						require.Empty(t, negotiated, "completed handshakes: %v", negotiated)
 						return
@@ -229,9 +261,9 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	}
 }
 
-// offeredGroups returns the key exchange groups that a crypto/tls client with
-// the given CurvePreferences offers in its first ClientHello, and the groups of
-// its key shares.
+// offeredGroups returns the key exchange groups, the groups of the key shares
+// and the TLS versions of the first ClientHello of a crypto/tls client with the
+// given CurvePreferences.
 func offeredGroups(t *testing.T, cert tls.Certificate, roots *x509.CertPool, curves []tls.CurveID, timeout time.Duration) clientHello {
 	t.Helper()
 	addr, handshakes := serveNativeTLSHello(t, &tls.Config{
@@ -256,14 +288,19 @@ func offeredGroups(t *testing.T, cert tls.Certificate, roots *x509.CertPool, cur
 func TestTLSClientHelloKeyShares(t *testing.T) {
 	const dialTimeout = 5 * time.Second
 	cert, roots := newTLSTestCertificate(t)
-	// FIPS 140-3 mode does not allow X25519, and GODEBUG tlsmlkem=0 can remove
-	// the hybrid groups, so they change the key shares of some lists.
-	hybrid := slices.Contains(offeredGroups(t, cert, roots, nil, dialTimeout).Groups, tls.X25519MLKEM768)
+	// FIPS 140-3 mode does not allow X25519, and GODEBUG settings can remove
+	// hybrid groups, so they change the key shares of some lists.
+	defaults := offeredGroups(t, cert, roots, nil, dialTimeout).Groups
 	skip := func(t *testing.T, curves []tls.CurveID) {
 		t.Helper()
-		if (fips140.Enabled() && slices.Contains(curves, tls.X25519)) ||
-			(!hybrid && slices.Contains(curves, tls.X25519MLKEM768)) {
-			t.Skip("FIPS 140-3 mode, or no hybrid group in the client")
+		for _, group := range curves {
+			if fips140.Enabled() && group == tls.X25519 {
+				t.Skip("FIPS 140-3 mode does not allow X25519")
+			}
+			hybrid := slices.Contains([]tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}, group)
+			if hybrid && !slices.Contains(defaults, group) {
+				t.Skipf("the client does not offer %v with the defaults", group)
+			}
 		}
 	}
 
@@ -275,6 +312,7 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		{[]tls.CurveID{tls.CurveP256}, []tls.CurveID{tls.CurveP256}},
 		{[]tls.CurveID{tls.X25519, tls.CurveP256}, []tls.CurveID{tls.X25519}},
 		{[]tls.CurveID{tls.X25519MLKEM768, tls.X25519}, []tls.CurveID{tls.X25519MLKEM768, tls.X25519}},
+		{[]tls.CurveID{tls.SecP256r1MLKEM768, tls.CurveP256}, []tls.CurveID{tls.SecP256r1MLKEM768, tls.CurveP256}},
 	} {
 		t.Run(fmt.Sprint(c.curves), func(t *testing.T) {
 			skip(t, c.curves)
@@ -300,13 +338,29 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 			// shorter than its length.
 			half := record[5 : 5+(len(record)-5)/2]
 			_, err = parseKeyShareGroups(append([]byte{22, 3, 1, byte(len(half) >> 8), byte(len(half))}, half...))
-			require.Error(t, err)
+			require.Error(t, err, "first half of the ClientHello")
+
+			// The record without its last byte, and the record with the
+			// header of a record that the data does not hold.
+			_, err = parseKeyShareGroups(record[:len(record)-1])
+			require.Error(t, err, "record without its last byte")
+			_, err = parseKeyShareGroups(append(slices.Clone(record), 22, 3, 1, 0, 9))
+			require.Error(t, err, "ClientHello and a short record")
+
+			// A handshake message length that is one byte short.
+			short := slices.Clone(record)
+			n := int(short[6])<<16 | int(short[7])<<8 | int(short[8])
+			n--
+			short[6], short[7], short[8] = byte(n>>16), byte(n>>8), byte(n)
+			_, err = parseKeyShareGroups(short)
+			require.Error(t, err, "handshake message length one byte short")
 		})
 	}
 
-	// The servers record the key shares, not the offered groups. In FIPS 140-3
-	// mode, crypto/tls puts the groups in an order of its own, and sends one key
-	// share.
+	// The servers record the key shares, not the offered groups. crypto/tls
+	// offers the groups in an order of its own: [X25519, P256] is in that order.
+	// In FIPS 140-3 mode, the test checks only the set of the groups, and that
+	// the client sends one key share.
 	curves, shares := []tls.CurveID{tls.X25519, tls.CurveP256}, []tls.CurveID{tls.X25519}
 	if fips140.Enabled() {
 		curves, shares = []tls.CurveID{tls.CurveP256, tls.CurveP384}, nil
@@ -338,11 +392,18 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 				require.Contains(t, curves, offered[0].KeyShares[0])
 				return
 			}
-			require.Equal(t, clientHello{Groups: curves, KeyShares: shares}, offered[0])
+			require.Equal(t, curves, offered[0].Groups)
+			require.Equal(t, shares, offered[0].KeyShares)
 		})
 	}
 
-	t.Run("invalid", func(t *testing.T) {
+	t.Run("synthetic", func(t *testing.T) {
+		// One key share for X25519, with a key of 2 bytes.
+		x25519 := []byte{0x00, 0x1d, 0x00, 0x02, 0xaa, 0xbb}
+		shares, err := parseKeyShareGroups(clientHelloRecord(x25519))
+		require.NoError(t, err)
+		require.Equal(t, []tls.CurveID{tls.X25519}, shares)
+
 		tls12 := plainClientHelloRecord(t, &tls.Config{ServerName: "127.0.0.1", MaxVersion: tls.VersionTLS12})
 		for _, c := range []struct {
 			name string
@@ -352,6 +413,10 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 			{"record longer than the data", []byte{22, 3, 1, 0, 9}},
 			{"not a ClientHello", []byte{22, 3, 1, 0, 1, 2}},
 			{"TLS 1.2 ClientHello with no key_share extension", tls12},
+			{"empty key_share list", clientHelloRecord(nil)},
+			// The second key share says that its key has 5 bytes, but the
+			// list has only 1 byte after its length.
+			{"truncated second key share", clientHelloRecord(append(slices.Clone(x25519), 0x00, 0x17, 0x00, 0x05, 0x01))},
 		} {
 			_, err := parseKeyShareGroups(c.data)
 			require.Error(t, err, c.name)
@@ -359,14 +424,31 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 	})
 }
 
+// clientHelloRecord returns a TLS record with a ClientHello that has one
+// extension, key_share, with the client_shares list shares.
+func clientHelloRecord(shares []byte) []byte {
+	ext := []byte{0x00, 0x33, byte((len(shares) + 2) >> 8), byte(len(shares) + 2), byte(len(shares) >> 8), byte(len(shares))}
+	ext = append(ext, shares...)
+	body := make([]byte, 2+32)                  // legacy_version, random
+	body = append(body, 0)                      // legacy_session_id
+	body = append(body, 0x00, 0x02, 0x13, 0x01) // cipher_suites
+	body = append(body, 0x01, 0x00)             // legacy_compression_methods
+	body = append(body, byte(len(ext)>>8), byte(len(ext)))
+	body = append(body, ext...)
+	msg := append([]byte{1, byte(len(body) >> 16), byte(len(body) >> 8), byte(len(body))}, body...)
+	return append([]byte{22, 3, 1, byte(len(msg) >> 8), byte(len(msg))}, msg...)
+}
+
 // plainClientHelloRecord returns the first TLS record that a crypto/tls client
 // with cfg sends: its ClientHello.
 func plainClientHelloRecord(t *testing.T, cfg *tls.Config) []byte {
 	t.Helper()
 	client, server := net.Pipe()
+	// The cleanup also closes the server end when a read below fails.
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
 	handshake := make(chan error, 1)
 	// The goroutine stops when the handshake fails: the test closes the server
-	// end of the pipe after it reads the ClientHello.
+	// end of the pipe after it reads the ClientHello, or when the test ends.
 	go func() {
 		err := tls.Client(client, cfg).Handshake()
 		handshake <- errors.Join(err, client.Close())
@@ -381,6 +463,16 @@ func plainClientHelloRecord(t *testing.T, cfg *tls.Config) []byte {
 	require.NoError(t, server.Close())
 	require.Error(t, <-handshake, "handshake with no server")
 	return append(header, body...)
+}
+
+// refusedAddr returns the address of a TCP port that refuses connections.
+func refusedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	addr := ln.Addr().String()
+	require.NoError(t, ln.Close())
+	return addr
 }
 
 func connectOpen(t *testing.T, opt *Options) error {
@@ -428,11 +520,13 @@ func newTLSTestCertificate(t *testing.T) (tls.Certificate, *x509.CertPool) {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key, Leaf: leaf}, roots
 }
 
-// clientHello holds the key exchange groups of a ClientHello: the groups of the
-// supported_groups extension, and the groups of the key_share extension.
+// clientHello holds the parts of a ClientHello that the tests compare: the
+// groups of the supported_groups extension, the groups of the key_share
+// extension, and the TLS versions of the supported_versions extension.
 type clientHello struct {
 	Groups    []tls.CurveID
 	KeyShares []tls.CurveID
+	Versions  []uint16
 }
 
 // tlsHandshakes records the TLS connections of a test server: the key exchange
@@ -481,7 +575,11 @@ func recordTLSHandshakes(cfg *tls.Config) (*tls.Config, *tlsHandshakes) {
 	cfg.GetConfigForClient = func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 		keyShares, err := keyShareGroups(hello.Conn)
 		h.mu.Lock()
-		h.offered = append(h.offered, clientHello{Groups: slices.Clone(hello.SupportedCurves), KeyShares: keyShares})
+		h.offered = append(h.offered, clientHello{
+			Groups:    slices.Clone(hello.SupportedCurves),
+			KeyShares: keyShares,
+			Versions:  slices.Clone(hello.SupportedVersions),
+		})
 		if err != nil {
 			h.errs = append(h.errs, err)
 		}
