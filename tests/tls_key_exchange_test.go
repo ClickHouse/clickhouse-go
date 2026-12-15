@@ -46,10 +46,13 @@ var defaultModeKeyExchanges = append(slices.Clone(hybridKeyExchanges), tls.X2551
 
 // defaultModeAccepts reports whether a TLS 1.3 handshake passes when strict
 // mode is off. Another classical group passes only after a HelloRetryRequest,
-// because then the server asked for it from the groups that the client
-// offers. With no HelloRetryRequest, the server selected the group of a key
-// share of the client, so a client that sends only a P-256 or a P-521 share
-// fails.
+// because a server usually sends it to ask for a group of the client's list
+// that has no key share (it can also send it with a cookie only). With no
+// HelloRetryRequest, the server selected the group of a key share of the
+// client, so a client that sends only a P-256 or a P-521 share fails. The
+// state cannot show which groups the client offers: a client that offers
+// only classical groups can pass after a HelloRetryRequest. Strict mode fails
+// it.
 func defaultModeAccepts(state tls.ConnectionState) bool {
 	return slices.Contains(defaultModeKeyExchanges, state.CurveID) ||
 		(state.HelloRetryRequest && state.CurveID != 0)
