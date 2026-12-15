@@ -166,13 +166,15 @@ var dottedName = regexp.MustCompile(`[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+`)
 // The client must also verify the certificate of the server, and call the
 // VerifyPeerCertificate and the VerifyConnection of the TLS configuration once
 // for the connection. The TLS configuration of each entry point must have the
-// settings of a new tls.Config. After the handshake, and again after Close,
-// each exported field of the TLS configuration and of the client options of
-// the test (also their connection factory, such as DialContext and
-// TransportFunc) must be the same as before the connect, because a pool of
-// the client gives them to each later connection, and the GODEBUG variable
-// must be the same as at the process start. After the handshake, the result
-// of the hybrid probe must also be the same as at the test start.
+// settings of a new tls.Config. After the handshake, each exported field of
+// the TLS configuration and of the client options of the test (also their
+// connection factory, such as DialContext and TransportFunc) must be the same
+// as before the connect, because a pool of the client gives them to each later
+// connection, the GODEBUG variable the same as at the process start, and the
+// result of the hybrid probe the same as at the test start. After Close of
+// each client of the test, the TLS configuration and the options must still be
+// the same as before its connect, because the caller can use them again, and
+// the Close must not change the GODEBUG variable.
 //
 // Before that connect and ping, each entry point connects with a TLS
 // configuration whose VerifyPeerCertificate returns an error, then with one
@@ -292,17 +294,27 @@ func TestTLSKeyExchange(t *testing.T) {
 				// Cleanups of the three connects of a subtest run in the reverse
 				// order of their connects, after all of them.
 				checkAfterClose := func(connect string, c *tls.Config, settings map[string]any, o *clickhouse.Options, options map[string]any) (beforeClose func()) {
-					var godebug string
-					var godebugSet bool
+					godebug, godebugSet := os.LookupEnv("GODEBUG")
 					t.Cleanup(func() {
 						if changed := changedSettings(settings, tlsSettings(c)); len(changed) > 0 {
-							t.Errorf("after Close, the client of the %s changed the TLS configuration of the test: %s", connect, strings.Join(changed, ", "))
+							t.Errorf("after Close of the client of the %s, the TLS configuration of the test differs from before the connect: %s", connect, strings.Join(changed, ", "))
 						}
 						if changed := changedSettings(options, optionSettings(o)); len(changed) > 0 {
-							t.Errorf("after Close, the client of the %s changed the options of the test: %s", connect, strings.Join(changed, ", "))
+							t.Errorf("after Close of the client of the %s, the options of the test differ from before the connect: %s", connect, strings.Join(changed, ", "))
 						}
 						if value, set := os.LookupEnv("GODEBUG"); value != godebug || set != godebugSet {
 							t.Errorf("Close of the client of the %s changed the GODEBUG variable of the process", connect)
+							// Set it back, so that the next subtests do not fail
+							// for this change.
+							var err error
+							if godebugSet {
+								err = os.Setenv("GODEBUG", godebug)
+							} else {
+								err = os.Unsetenv("GODEBUG")
+							}
+							if err != nil {
+								t.Errorf("set GODEBUG back: %v", err)
+							}
 						}
 					})
 					return func() { godebug, godebugSet = os.LookupEnv("GODEBUG") }
