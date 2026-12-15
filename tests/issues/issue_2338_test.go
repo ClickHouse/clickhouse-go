@@ -49,11 +49,10 @@ func Test2338(t *testing.T) {
 	errs := make([]error, calls)
 	var wg sync.WaitGroup
 	for i := range calls {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		// The goroutine ends when its call returns.
+		wg.Go(func() {
 			envs[i], errs[i] = clickhouse_tests.GetTestEnvironment(testSet)
-		}()
+		})
 	}
 	wg.Wait()
 	for i := range calls {
@@ -67,11 +66,16 @@ func Test2338(t *testing.T) {
 	}
 	require.EqualValues(t, 2, proxy.accepted.Load(), "connections to read the server version")
 
-	// Another user has its own version request.
+	// Another password or user has its own version request.
 	t.Setenv("CLICKHOUSE_PASSWORD", env.Password+"-wrong")
 	_, err = clickhouse_tests.GetTestEnvironment(testSet)
 	require.Error(t, err)
 	require.EqualValues(t, 3, proxy.accepted.Load())
+	t.Setenv("CLICKHOUSE_PASSWORD", env.Password)
+	t.Setenv("CLICKHOUSE_USERNAME", env.Username+"-other")
+	_, err = clickhouse_tests.GetTestEnvironment(testSet)
+	require.Error(t, err)
+	require.EqualValues(t, 4, proxy.accepted.Load())
 
 	require.Eventually(t, func() bool { return proxy.open.Load() == 0 }, 5*time.Second, 10*time.Millisecond,
 		"a connection that read the server version is not closed")
