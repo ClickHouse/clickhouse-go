@@ -62,7 +62,7 @@ var goHybridSupport = []struct {
 
 // lateConnectionWindow is the time that the test waits after the ping before
 // it counts the connections, so that it also sees a connection that the client
-// starts in the background after the ping.
+// starts in the first 500 ms after the ping.
 const lateConnectionWindow = 500 * time.Millisecond
 
 // unknownGoRelease is the support of a Go release that goHybridSupport does
@@ -230,7 +230,7 @@ func TestTLSKeyExchange(t *testing.T) {
 				// HTTPS has no timeout for the TLS handshake. Each try of the
 				// client to connect again has the same deadline. Such a try fails
 				// the test when it completes a TLS handshake, and over HTTPS also
-				// when it does not.
+				// when it connects but does not complete the TLS handshake.
 				ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 				defer cancel()
 				// VerifyConnection does not see a try that ends before the
@@ -290,8 +290,9 @@ type connectionTrace struct {
 }
 
 // clientTrace returns the trace for httptrace.WithClientTrace. A dial can try
-// more than one address, so only a dial with no error counts as a TCP
-// connection. When IPv4 and IPv6 both connect in the same dial, both count.
+// more than one address, and each try ends with a ConnectDone, so only a
+// ConnectDone with no error counts as a TCP connection. When IPv4 and IPv6
+// both connect in the same dial, both count.
 func (c *connectionTrace) clientTrace() *httptrace.ClientTrace {
 	return &httptrace.ClientTrace{
 		ConnectDone: func(_, _ string, err error) {
