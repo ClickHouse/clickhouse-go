@@ -302,6 +302,9 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		{[]tls.CurveID{tls.X25519, tls.CurveP256}, []tls.CurveID{tls.X25519}},
 		{[]tls.CurveID{tls.X25519MLKEM768, tls.X25519}, []tls.CurveID{tls.X25519MLKEM768, tls.X25519}},
 		{[]tls.CurveID{tls.SecP256r1MLKEM768, tls.CurveP256}, []tls.CurveID{tls.SecP256r1MLKEM768, tls.CurveP256}},
+		{[]tls.CurveID{tls.SecP384r1MLKEM1024, tls.CurveP384}, []tls.CurveID{tls.SecP384r1MLKEM1024, tls.CurveP384}},
+		// One hybrid key share, also when the list has another group.
+		{[]tls.CurveID{tls.X25519MLKEM768, tls.CurveP384}, []tls.CurveID{tls.X25519MLKEM768}},
 		// Hybrid groups only, as GODEBUG tlskex=pq allows.
 		{[]tls.CurveID{tls.X25519MLKEM768, tls.SecP384r1MLKEM1024}, []tls.CurveID{tls.X25519MLKEM768}},
 	} {
@@ -353,11 +356,30 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		})
 	}
 
-	// The servers record the key shares, not the offered groups: with its
-	// defaults, a crypto/tls client offers more groups than it sends key shares
-	// for, also in FIPS 140-3 mode and with GODEBUG settings.
-	defaultShares, err := parseKeyShareGroups(plainClientHelloRecord(t, &tls.Config{ServerName: "127.0.0.1"}))
-	require.NoError(t, err)
+	// The servers record the key shares, not the offered groups. This check
+	// needs a ClientHello with more offered groups than key shares: the first
+	// of these lists that the runtime policy allows. For example, Go 1.26.0 in
+	// FIPS 140-only mode sends no ClientHello with the default groups.
+	var (
+		serverCurves, serverShares []tls.CurveID
+		serverHello                bool
+	)
+	for _, curves := range [][]tls.CurveID{
+		nil,
+		{tls.CurveP256, tls.CurveP384},
+		{tls.X25519MLKEM768, tls.SecP384r1MLKEM1024},
+	} {
+		groups := plainOfferedGroups(t, cert, roots, curves, dialTimeout)
+		if groups == nil {
+			continue
+		}
+		shares, err := parseKeyShareGroups(plainClientHelloRecord(t, &tls.Config{ServerName: "127.0.0.1", CurvePreferences: curves}))
+		require.NoError(t, err)
+		if len(groups) > len(shares) {
+			serverCurves, serverShares, serverHello = curves, shares, true
+			break
+		}
+	}
 	for _, s := range []struct {
 		name  string
 		serve func(*testing.T, *tls.Config) (string, *tlsHandshakes)
@@ -366,21 +388,26 @@ func TestTLSClientHelloKeyShares(t *testing.T) {
 		{"http", serveHTTPTLSHello},
 	} {
 		t.Run("server/"+s.name, func(t *testing.T) {
+			if !serverHello {
+				t.Skip("the runtime policy allows no list with more groups than key shares")
+			}
 			addr, handshakes := s.serve(t, &tls.Config{
 				Certificates: []tls.Certificate{cert},
 				MinVersion:   tls.VersionTLS13,
 			})
 			dialer := &tls.Dialer{
 				NetDialer: &net.Dialer{Timeout: dialTimeout},
-				Config:    &tls.Config{RootCAs: roots},
+				Config:    &tls.Config{RootCAs: roots, CurvePreferences: serverCurves},
 			}
-			conn, err := dialer.Dial("tcp", addr)
-			require.NoError(t, err)
-			require.NoError(t, conn.Close())
+			// The handshake can fail when a runtime policy leaves the server
+			// no group of the list. The server reads the ClientHello first.
+			if conn, err := dialer.Dial("tcp", addr); err == nil {
+				require.NoError(t, conn.Close())
+			}
 			offered, _ := handshakes.get(t)
 			require.Len(t, offered, 1)
-			require.Greater(t, len(offered[0].Groups), len(defaultShares), "offered groups %v", offered[0].Groups)
-			require.Equal(t, defaultShares, offered[0].KeyShares)
+			require.Greater(t, len(offered[0].Groups), len(serverShares), "offered groups %v", offered[0].Groups)
+			require.Equal(t, serverShares, offered[0].KeyShares)
 		})
 	}
 
