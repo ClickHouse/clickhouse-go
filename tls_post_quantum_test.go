@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"runtime"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -66,12 +67,13 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 				offered, group, err := bareTLSHandshake(t, server, roots, c.curves)
 				if err != nil || group != c.want {
 					// With its default settings, crypto/tls of Go 1.26 (the
-					// minimum of go.mod) and later negotiates both groups. Only
-					// a TLS policy of the Go runtime can remove one: then the
-					// case cannot run. In every other case, the test fails.
-					policy := tlsGroupPolicy()
+					// minimum of go.mod) and later negotiates the group of each
+					// case with the test server. Only a TLS policy of the Go
+					// runtime can stop that: then the case cannot run, and it
+					// skips. In every other case, the test fails.
+					policy := tlsPolicy()
 					if policy == "" {
-						t.Fatalf("crypto/tls of %s does not negotiate %v with the test server, with no FIPS 140-3 mode and no GODEBUG tlsmlkem or tlskex (group %v, error %v)",
+						t.Fatalf("crypto/tls of %s does not negotiate %v with the test server, with no TLS policy set, so the test setup or the TLS defaults of Go changed (group %v, error %v)",
 							runtime.Version(), c.want, group, err)
 					}
 					t.Skipf("crypto/tls of %s with %s does not negotiate %v with the test server (group %v, error %v)",
@@ -98,18 +100,38 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	}
 }
 
-// tlsGroupPolicy returns the TLS policies of the Go runtime that can remove
-// X25519MLKEM768 or X25519 from a handshake: FIPS 140-3 mode, and the GODEBUG
-// settings tlsmlkem and tlskex. It returns "" when none of them is set.
-func tlsGroupPolicy() string {
+// tlsPolicy returns the TLS policies of the Go runtime that can stop a
+// handshake with the test server: FIPS 140-3 mode, and the GODEBUG settings
+// tlsmlkem=0, tlskex and tlsauth (other than "all"). A GODEBUG setting comes
+// from the defaults of the build (the go line and the godebug lines of go.mod
+// or go.work, a //go:debug directive) or from the environment. As in the Go
+// runtime, the environment comes last, and the last value of a key counts. It
+// returns "" when no policy is set.
+func tlsPolicy() string {
+	settings := strings.Split(os.Getenv("GODEBUG"), ",")
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range info.Settings {
+			if s.Key == "DefaultGODEBUG" {
+				settings = append(strings.Split(s.Value, ","), settings...)
+			}
+		}
+	}
+	godebug := map[string]string{}
+	for _, setting := range settings {
+		key, value, _ := strings.Cut(setting, "=")
+		godebug[key] = value
+	}
+
 	var policy []string
 	if fips140.Enabled() {
 		policy = append(policy, "FIPS 140-3 mode")
 	}
-	for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
-		switch key, _, _ := strings.Cut(setting, "="); key {
-		case "tlsmlkem", "tlskex":
-			policy = append(policy, "GODEBUG "+setting)
+	if godebug["tlsmlkem"] == "0" {
+		policy = append(policy, "GODEBUG tlsmlkem=0")
+	}
+	for _, key := range []string{"tlskex", "tlsauth"} {
+		if value := godebug[key]; value != "" && value != "all" {
+			policy = append(policy, "GODEBUG "+key+"="+value)
 		}
 	}
 	return strings.Join(policy, ", ")
