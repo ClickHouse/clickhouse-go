@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -18,7 +19,8 @@ import (
 // TestCloudTLSKeyExchange checks that the default TLS settings of the client use TLS 1.3 and the
 // hybrid post-quantum key exchange group X25519MLKEM768 with ClickHouse Cloud.
 // Every Go version that go.mod allows offers X25519MLKEM768 by default, so a Cloud service that
-// selects a classical group fails the test. Only a runtime that does not offer the group skips.
+// selects a classical group fails the test. Only a Go runtime whose defaults do not offer the group
+// (for example, with GODEBUG=tlsmlkem=0) skips.
 func TestCloudTLSKeyExchange(t *testing.T) {
 	SkipNotCloud(t)
 	env, err := GetTestEnvironment(testSet)
@@ -27,7 +29,7 @@ func TestCloudTLSKeyExchange(t *testing.T) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		opts := ClientOptionsFromEnv(env, clickhouse.Settings{}, protocol == clickhouse.HTTP)
 		require.NotNil(t, opts.TLS, "the test needs CLICKHOUSE_USE_SSL=true")
-		if !offersHybridGroup(t, opts.TLS) {
+		if !runtimeOffersHybridGroup(t) {
 			t.Skipf("%s does not offer X25519MLKEM768 (for example, because of GODEBUG=tlsmlkem=0)", runtime.Version())
 		}
 		var (
@@ -57,25 +59,32 @@ func TestCloudTLSKeyExchange(t *testing.T) {
 	})
 }
 
-// offersHybridGroup reports whether a client with config offers X25519MLKEM768 in its ClientHello.
-// The handshake runs in memory and stops after the ClientHello.
-func offersHybridGroup(t *testing.T, config *tls.Config) bool {
+// errClientHelloRead stops the handshake of runtimeOffersHybridGroup after the ClientHello.
+var errClientHelloRead = errors.New("the probe needs only the ClientHello")
+
+// runtimeOffersHybridGroup reports whether the default TLS settings of the Go runtime offer
+// X25519MLKEM768 in the ClientHello. The handshake runs in memory and stops after the ClientHello.
+func runtimeOffersHybridGroup(t *testing.T) bool {
+	t.Helper()
 	clientConn, serverConn := net.Pipe()
-	probe := config.Clone()
-	probe.ServerName = "localhost"
+	deadline := time.Now().Add(10 * time.Second)
+	require.NoError(t, clientConn.SetDeadline(deadline))
+	require.NoError(t, serverConn.SetDeadline(deadline))
 	clientErr := make(chan error, 1)
-	// The goroutine ends when the client handshake fails: the server stops it after the ClientHello.
+	// The goroutine ends when the client handshake fails: the server stops it after the
+	// ClientHello, or the deadline does.
 	go func() {
-		clientErr <- errors.Join(tls.Client(clientConn, probe).Handshake(), clientConn.Close())
+		client := tls.Client(clientConn, &tls.Config{ServerName: "localhost"})
+		clientErr <- errors.Join(client.Handshake(), clientConn.Close())
 	}()
 	var offered []tls.CurveID
 	server := tls.Server(serverConn, &tls.Config{
 		GetConfigForClient: func(hello *tls.ClientHelloInfo) (*tls.Config, error) {
 			offered = hello.SupportedCurves
-			return nil, errors.New("the probe needs only the ClientHello")
+			return nil, errClientHelloRead
 		},
 	})
-	require.Error(t, server.Handshake())
+	require.ErrorIs(t, server.Handshake(), errClientHelloRead)
 	require.NoError(t, serverConn.Close())
 	require.Error(t, <-clientErr)
 	return slices.Contains(offered, tls.X25519MLKEM768)
