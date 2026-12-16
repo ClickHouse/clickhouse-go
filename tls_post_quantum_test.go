@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -32,7 +33,7 @@ import (
 // ClientHello, with the same groups as a bare crypto/tls client with the same
 // CurvePreferences. With no CurvePreferences, the TLS 1.3 handshake must use
 // X25519MLKEM768. With the CurvePreferences of the user, it must use the group
-// of the user.
+// of the user that the server accepts.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	cert, roots := newTLSTestCertificate(t)
 	server := &tls.Config{
@@ -55,7 +56,7 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 		want   tls.CurveID
 	}{
 		{"default groups", nil, tls.X25519MLKEM768},
-		{"user X25519", []tls.CurveID{tls.X25519}, tls.X25519},
+		{"user X25519 and P-256", []tls.CurveID{tls.X25519, tls.CurveP256}, tls.X25519},
 	}
 
 	for _, p := range protocols {
@@ -63,8 +64,14 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			t.Run(p.name+"/"+c.name, func(t *testing.T) {
 				offered, group, err := bareTLSHandshake(t, server, roots, c.curves)
 				if err != nil || group != c.want {
-					t.Skipf("crypto/tls of %s does not negotiate %v with the test server (GODEBUG=%q, group %v, error %v)",
+					reason := fmt.Sprintf("crypto/tls of %s does not negotiate %v with the test server (GODEBUG=%q, group %v, error %v)",
 						runtime.Version(), c.want, os.Getenv("GODEBUG"), group, err)
+					// CI runs Go with its default TLS settings, so there the case
+					// must run.
+					if os.Getenv("CI") != "" {
+						t.Fatal(reason)
+					}
+					t.Skip(reason)
 				}
 
 				addr, handshakes := p.serve(t, server)
