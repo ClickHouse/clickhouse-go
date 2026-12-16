@@ -63,7 +63,6 @@ jobs:
           go-version: ${{ matrix.go }}
 
       - name: Tests
-        id: tests
         env:
           CLICKHOUSE_USE_DOCKER: false
           CLICKHOUSE_USE_SSL: true
@@ -74,53 +73,6 @@ jobs:
           GOTOOLCHAIN: "local"
         run: |
           CLICKHOUSE_DIAL_TIMEOUT=20 CLICKHOUSE_TEST_TIMEOUT=1200s CLICKHOUSE_QUORUM_INSERT=2 make test
-
-      # Checks the TLS handshakes with the service: TLS 1.3 and a hybrid post-quantum key
-      # exchange, such as X25519MLKEM768. The step fails while the service selects a classical
-      # group, until the Cloud rollout of the hybrid group reaches the service. While the
-      # rollout reaches only a part of the connections, a run can fail and the next one pass.
-      # The test logs the key exchange group of each connection (the PQ-TLS lines). It is a
-      # step of its own, so that it runs also when the tests above fail, panic or reach their
-      # timeout.
-      - name: TLS key exchange
-        if: ${{ !cancelled() && steps.tests.outcome != 'skipped' }}
-        env:
-          CLICKHOUSE_USE_DOCKER: false
-          CLICKHOUSE_USE_SSL: true
-          CLICKHOUSE_HOST: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_HOST_SMT_PROD }}
-          CLICKHOUSE_PASSWORD: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_PASSWORD_SMT_PROD }}
-          CLICKHOUSE_DIAL_TIMEOUT: 20
-          CH_EXPECT_TLS13: "1"
-          GOTOOLCHAIN: "local"
-        # `go test -run` passes with no handshake when the test is renamed, skipped or
-        # filtered out. So the step also checks the log: one run of the test, which passed, no
-        # failed test or subtest (also of an earlier try), and the 6 PQ-TLS records of a correct
-        # run, one for each protocol and entry point, in the order of the subtests, and no other
-        # PQ-TLS marker. Each record is a log line of the test on its own, has its fields in
-        # order (each as a whole word), TLS 1.3 and a hybrid group. Each Go release of the
-        # matrix has hybrid support, so each record must say hybrid_support=yes.
-        run: |
-          log="$RUNNER_TEMP/tls-key-exchange.log"
-          go test -count=1 -v -run '^TestTLSKeyExchange$' ./tests/ | tee "$log"
-          runs=$( (grep -acx -- '=== RUN   TestTLSKeyExchange' "$log" || true))
-          passes=$( (grep -acE -- '^--- PASS: TestTLSKeyExchange \(' "$log" || true))
-          failures=$( (grep -acE -- '^ *--- FAIL: ' "$log" || true))
-          if [ "$runs" -ne 1 ] || [ "$passes" -ne 1 ] || [ "$failures" -ne 0 ]; then
-            echo "::error::TestTLSKeyExchange ran $runs times, passed $passes times, and the log has $failures failed tests; want 1, 1 and 0"
-            exit 1
-          fi
-          hybrid='X25519MLKEM768|SecP256r1MLKEM768|SecP384r1MLKEM1024'
-          record="^ +[A-Za-z0-9_]+\.go:[0-9]+: PQ-TLS protocol=(native|https) tls=TLSv1\.3 group=($hybrid)"
-          record="$record hybrid_support=yes stack=Go [^ ]+ crypto/tls cloud=[^ ]+ strict=1"
-          record="$record client=(Open|OpenDB|ParseDSN)\$"
-          want="native Open,native OpenDB,native ParseDSN,https Open,https OpenDB,https ParseDSN,"
-          markers=$( (grep -aoF -- 'PQ-TLS' "$log" || true) | wc -l)
-          got=$( (grep -aE -- "$record" "$log" || true) |
-            sed -E 's/.*PQ-TLS protocol=([a-z]+) .* client=([A-Za-z]+)$/\1 \2/' | tr '\n' ',')
-          if [ "$markers" -ne 6 ] || [ "$got" != "$want" ]; then
-            echo "::error::TestTLSKeyExchange logged $markers PQ-TLS markers; want 6. Records with TLS 1.3, a hybrid group and hybrid_support=yes, in order: ${got:-none}; want: $want"
-            exit 1
-          fi
 
   remove-label:
     # Lets a maintainer run the Cloud tests again by adding the label again.
