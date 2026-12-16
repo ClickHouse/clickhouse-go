@@ -359,7 +359,7 @@ These settings turn off the hybrid key exchange:
 
 * `tls.Config.CurvePreferences`: a list that is not empty. The client then offers only the groups in the list. To keep the post-quantum key exchange, add `tls.X25519MLKEM768`. To also connect to a server without it, add the classical groups that the server supports, for example `tls.X25519`, `tls.CurveP256` and `tls.CurveP384`. A list with `tls.X25519` as its only classical group fails with `tls: handshake failure` against a server that supports only `P-256` or `P-384`. The order of the list does not matter: Go uses its own order.
 * `tls.Config.MaxVersion` lower than `tls.VersionTLS13`: the hybrid key exchange is available only in TLS 1.3.
-* The `GODEBUG` setting `tlsmlkem=0`, when `CurvePreferences` is empty. It turns off all three hybrid groups. `tlssecpmlkem=0` turns off only `SecP256r1MLKEM768` and `SecP384r1MLKEM1024`. On Go 1.26, these settings also remove the groups from a `CurvePreferences` list. From Go 1.27, a `CurvePreferences` list overrides them.
+* The `GODEBUG` settings `tlsmlkem=0` and `tlssecpmlkem=0`. How they combine with `CurvePreferences` depends on the Go version, see the `crypto/tls` docs.
 
 For more information, see [`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config.CurvePreferences).
 

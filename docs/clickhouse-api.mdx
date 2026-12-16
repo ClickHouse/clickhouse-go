@@ -18,6 +18,8 @@ The following example, which returns the server version, demonstrates connecting
 
 Note we use the default native port to connect.
 
+This example connects in plain text to a local server. For a remote server, use TLS: see [TLS](/integrations/language-clients/go/configuration#using-tls).
+
 ```go
 conn, err := clickhouse.Open(&clickhouse.Options{
     Addr: []string{fmt.Sprintf("%s:%d", env.Host, env.Port)},
