@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -17,6 +16,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -65,14 +65,17 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			t.Run(p.name+"/"+c.name, func(t *testing.T) {
 				offered, group, err := bareTLSHandshake(t, server, roots, c.curves)
 				if err != nil || group != c.want {
-					reason := fmt.Sprintf("crypto/tls of %s does not negotiate %v with the test server (GODEBUG=%q, FIPS 140-3 mode %t, group %v, error %v)",
-						runtime.Version(), c.want, os.Getenv("GODEBUG"), fips140.Enabled(), group, err)
-					// The CI of this repository runs Go with its default TLS
-					// settings, so there the case must run.
-					if os.Getenv("GITHUB_REPOSITORY") == "ClickHouse/clickhouse-go" {
-						t.Fatal(reason)
+					// With its default settings, crypto/tls of Go 1.26 (the
+					// minimum of go.mod) and later negotiates both groups. Only
+					// a TLS policy of the Go runtime can remove one: then the
+					// case cannot run. In every other case, the test fails.
+					policy := tlsGroupPolicy()
+					if policy == "" {
+						t.Fatalf("crypto/tls of %s does not negotiate %v with the test server, with no FIPS 140-3 mode and no GODEBUG tlsmlkem or tlskex (group %v, error %v)",
+							runtime.Version(), c.want, group, err)
 					}
-					t.Skip(reason)
+					t.Skipf("crypto/tls of %s with %s does not negotiate %v with the test server (group %v, error %v)",
+						runtime.Version(), policy, c.want, group, err)
 				}
 
 				addr, handshakes := p.serve(t, server)
@@ -93,6 +96,23 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			})
 		}
 	}
+}
+
+// tlsGroupPolicy returns the TLS policies of the Go runtime that can remove
+// X25519MLKEM768 or X25519 from a handshake: FIPS 140-3 mode, and the GODEBUG
+// settings tlsmlkem and tlskex. It returns "" when none of them is set.
+func tlsGroupPolicy() string {
+	var policy []string
+	if fips140.Enabled() {
+		policy = append(policy, "FIPS 140-3 mode")
+	}
+	for _, setting := range strings.Split(os.Getenv("GODEBUG"), ",") {
+		switch key, _, _ := strings.Cut(setting, "="); key {
+		case "tlsmlkem", "tlskex":
+			policy = append(policy, "GODEBUG "+setting)
+		}
+	}
+	return strings.Join(policy, ", ")
 }
 
 // bareTLSHandshake connects a crypto/tls client with the given
