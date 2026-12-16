@@ -3,6 +3,7 @@ package clickhouse
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -64,11 +65,11 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 			t.Run(p.name+"/"+c.name, func(t *testing.T) {
 				offered, group, err := bareTLSHandshake(t, server, roots, c.curves)
 				if err != nil || group != c.want {
-					reason := fmt.Sprintf("crypto/tls of %s does not negotiate %v with the test server (GODEBUG=%q, group %v, error %v)",
-						runtime.Version(), c.want, os.Getenv("GODEBUG"), group, err)
-					// CI runs Go with its default TLS settings, so there the case
-					// must run.
-					if os.Getenv("CI") != "" {
+					reason := fmt.Sprintf("crypto/tls of %s does not negotiate %v with the test server (GODEBUG=%q, FIPS 140-3 mode %t, group %v, error %v)",
+						runtime.Version(), c.want, os.Getenv("GODEBUG"), fips140.Enabled(), group, err)
+					// The CI of this repository runs Go with its default TLS
+					// settings, so there the case must run.
+					if os.Getenv("GITHUB_REPOSITORY") == "ClickHouse/clickhouse-go" {
 						t.Fatal(reason)
 					}
 					t.Skip(reason)
