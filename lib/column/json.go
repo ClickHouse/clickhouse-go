@@ -138,6 +138,15 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
+		// SHARED affects MergeTree storage only. Keep a literal SHARED path
+		// when the remainder is just a type, including e.g. Decimal(10, 2).
+		if typedPathParts[0] == "SHARED" {
+			path, typ, ok := strings.Cut(strings.TrimSpace(typedPathParts[1]), " ")
+			if ok && !strings.Contains(path, "(") {
+				typedPathParts[0], typedPathParts[1] = path, typ
+			}
+		}
+
 		typedPath := strings.Trim(typedPathParts[0], "`")
 		typeName := strings.TrimSpace(typedPathParts[1])
 
