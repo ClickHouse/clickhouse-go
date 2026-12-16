@@ -58,8 +58,14 @@ func (col *Decimal) parse(t Type) (_ *Decimal, err error) {
 		col.col = &proto.ColDecimal64{}
 	case col.precision <= 38:
 		col.col = &proto.ColDecimal128{}
-	default:
+	case col.precision <= 76:
 		col.col = &proto.ColDecimal256{}
+	case col.precision <= 153:
+		// Decimal512 uses a signed little-endian integer. Use the fixed-width
+		// buffer for its wire representation until ch-go has a Decimal512 column.
+		col.col = &proto.ColFixedStr64{}
+	default:
+		return nil, &UnsupportedColumnTypeError{t: t}
 	}
 	return col, nil
 }
@@ -109,6 +115,9 @@ func (col *Decimal) row(i int) *decimal.Decimal {
 		binary.LittleEndian.PutUint64(b[192/8:256/8], v.High.High)
 		bv := rawToBigInt(b, true)
 		value = decimal.NewFromBigInt(bv, int32(-col.scale))
+	case *proto.ColFixedStr64:
+		raw := vCol.Row(i)
+		value = decimal.NewFromBigInt(rawToBigInt(raw[:], true), int32(-col.scale))
 	}
 	return &value
 }
@@ -299,6 +308,13 @@ func (col *Decimal) append(v *decimal.Decimal) error {
 				High: binary.LittleEndian.Uint64(dest[192/8 : 256/8]),
 			},
 		})
+	case *proto.ColFixedStr64:
+		bi := decimal.NewFromBigInt(v.Coefficient(), v.Exponent()+int32(col.scale)).BigInt()
+		var dest [64]byte
+		if err := bigIntToRaw(dest[:], bi, true); err != nil {
+			return fmt.Errorf("value %s overflows Decimal512 (%s): %w", v.String(), col.chType, err)
+		}
+		vCol.Append(dest)
 	}
 	return nil
 }

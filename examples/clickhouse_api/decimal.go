@@ -61,3 +61,21 @@ func ReadWriteDecimal() error {
 	fmt.Printf("col1=%v, col2=%v, col3=%v, col4=%v, col5=%v\n", col1, col2, col3, col4, col5)
 	return nil
 }
+
+// ReadDecimal512 requires ClickHouse 26.12 or later. Precisions from 77 to
+// 153 use 64 bytes on the wire and scan into the same decimal.Decimal type.
+func ReadDecimal512() error {
+	conn, err := GetNativeConnection(nil, nil, nil)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	var value decimal.Decimal
+	const query = "SELECT CAST('123456789012345678901234567890123456789012345678901234567890123456789012345678.90' AS Decimal(80, 2))"
+	if err := conn.QueryRow(context.Background(), query).Scan(&value); err != nil {
+		return err
+	}
+	fmt.Println(value.StringFixed(2))
+	return nil
+}
