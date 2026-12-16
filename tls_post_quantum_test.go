@@ -3,7 +3,6 @@ package clickhouse
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"crypto/fips140"
 	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
@@ -13,11 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"runtime"
-	"runtime/debug"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,8 +29,9 @@ import (
 // X25519MLKEM768 and the classical group X25519. Each connect must send one
 // ClientHello, with the same groups as a bare crypto/tls client with the same
 // CurvePreferences. With no CurvePreferences, the TLS 1.3 handshake must use
-// X25519MLKEM768. With the CurvePreferences of the user, it must use the group
-// of the user that the server accepts.
+// X25519MLKEM768, also when the client makes the tls.Config from a DSN. With
+// the CurvePreferences of the user, it must use the group of the user that the
+// server accepts.
 func TestTLSKeyExchangeGroup(t *testing.T) {
 	cert, roots := newTLSTestCertificate(t)
 	server := &tls.Config{
@@ -45,48 +41,49 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	protocols := []struct {
 		name     string
 		protocol Protocol
+		scheme   string // of a DSN
 		serve    func(*testing.T, *tls.Config) (string, *tlsHandshakes)
 	}{
-		{"native", Native, serveNativeTLS},
-		{"http", HTTP, serveHTTPTLS},
+		{"native", Native, "clickhouse", serveNativeTLS},
+		{"http", HTTP, "https", serveHTTPTLS},
 	}
 	cases := []struct {
 		name string
+		// dsn makes the options with ParseDSN and secure=true. Then the client
+		// makes the tls.Config.
+		dsn bool
 		// curves is the CurvePreferences of the user. Nil means the crypto/tls
 		// defaults.
 		curves []tls.CurveID
 		want   tls.CurveID
 	}{
-		{"default groups", nil, tls.X25519MLKEM768},
-		{"user X25519 and P-256", []tls.CurveID{tls.X25519, tls.CurveP256}, tls.X25519},
+		{"default groups", false, nil, tls.X25519MLKEM768},
+		{"DSN secure=true", true, nil, tls.X25519MLKEM768},
+		{"user X25519 and P-256", false, []tls.CurveID{tls.X25519, tls.CurveP256}, tls.X25519},
 	}
 
 	for _, p := range protocols {
 		for _, c := range cases {
 			t.Run(p.name+"/"+c.name, func(t *testing.T) {
-				offered, group, err := bareTLSHandshake(t, server, roots, c.curves)
-				if err != nil || group != c.want {
-					// With its default settings, crypto/tls of Go 1.26 (the
-					// minimum of go.mod) and later negotiates the group of each
-					// case with the test server. Only a TLS policy of the Go
-					// runtime can stop that: then the case cannot run, and it
-					// skips. In every other case, the test fails.
-					policy := tlsPolicy()
-					if policy == "" {
-						t.Fatalf("crypto/tls of %s does not negotiate %v with the test server, with no TLS policy set, so the test setup or the TLS defaults of Go changed (group %v, error %v)",
-							runtime.Version(), c.want, group, err)
-					}
-					t.Skipf("crypto/tls of %s with %s does not negotiate %v with the test server (group %v, error %v)",
-						runtime.Version(), policy, c.want, group, err)
-				}
+				offered := bareClientHello(t, server, roots, c.curves)
 
 				addr, handshakes := p.serve(t, server)
-				conn, err := Open(&Options{
-					Addr:        []string{addr},
-					Protocol:    p.protocol,
-					TLS:         &tls.Config{RootCAs: roots, CurvePreferences: c.curves},
-					DialTimeout: 5 * time.Second,
-				})
+				opt := &Options{
+					Addr:     []string{addr},
+					Protocol: p.protocol,
+					TLS:      &tls.Config{RootCAs: roots, CurvePreferences: c.curves},
+				}
+				if c.dsn {
+					var err error
+					opt, err = ParseDSN(p.scheme + "://" + addr + "?secure=true")
+					require.NoError(t, err)
+					require.NotNil(t, opt.TLS)
+					// A DSN cannot name a CA, so the test adds the test
+					// certificate to the tls.Config that ParseDSN made.
+					opt.TLS.RootCAs = roots
+				}
+				opt.DialTimeout = 5 * time.Second
+				conn, err := Open(opt)
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, conn.Close()) })
 				_, err = conn.ServerVersion()
@@ -100,59 +97,19 @@ func TestTLSKeyExchangeGroup(t *testing.T) {
 	}
 }
 
-// tlsPolicy returns the TLS policies of the Go runtime that can stop a
-// handshake with the test server: FIPS 140-3 mode, and the GODEBUG settings
-// tlsmlkem=0, tlskex and tlsauth (other than "all"). A GODEBUG setting comes
-// from the defaults of the build (the go line and the godebug lines of go.mod
-// or go.work, a //go:debug directive) or from the environment. As in the Go
-// runtime, the environment comes last, and the last value of a key counts. It
-// returns "" when no policy is set.
-func tlsPolicy() string {
-	settings := strings.Split(os.Getenv("GODEBUG"), ",")
-	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, s := range info.Settings {
-			if s.Key == "DefaultGODEBUG" {
-				settings = append(strings.Split(s.Value, ","), settings...)
-			}
-		}
-	}
-	godebug := map[string]string{}
-	for _, setting := range settings {
-		key, value, _ := strings.Cut(setting, "=")
-		godebug[key] = value
-	}
-
-	var policy []string
-	if fips140.Enabled() {
-		policy = append(policy, "FIPS 140-3 mode")
-	}
-	if godebug["tlsmlkem"] == "0" {
-		policy = append(policy, "GODEBUG tlsmlkem=0")
-	}
-	for _, key := range []string{"tlskex", "tlsauth"} {
-		if value := godebug[key]; value != "" && value != "all" {
-			policy = append(policy, "GODEBUG "+key+"="+value)
-		}
-	}
-	return strings.Join(policy, ", ")
-}
-
-// bareTLSHandshake connects a crypto/tls client with the given
-// CurvePreferences to a test server with the server configuration. It returns
-// the groups of the ClientHello and the group of the handshake.
-func bareTLSHandshake(t *testing.T, server *tls.Config, roots *x509.CertPool, curves []tls.CurveID) ([]tls.CurveID, tls.CurveID, error) {
+// bareClientHello connects a crypto/tls client with the given CurvePreferences
+// to a test server with the server configuration. It returns the groups of the
+// ClientHello.
+func bareClientHello(t *testing.T, server *tls.Config, roots *x509.CertPool, curves []tls.CurveID) []tls.CurveID {
 	t.Helper()
 	addr, handshakes := serveNativeTLS(t, server)
 	dialer := &net.Dialer{Timeout: 5 * time.Second}
 	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{RootCAs: roots, CurvePreferences: curves})
-	if err != nil {
-		return nil, 0, err
-	}
-	group := conn.ConnectionState().CurveID
+	require.NoError(t, err)
 	require.NoError(t, conn.Close())
 	offered, _ := handshakes.get()
 	require.Len(t, offered, 1, "ClientHellos of the bare client")
-	return offered[0], group, nil
+	return offered[0]
 }
 
 // newTLSTestCertificate returns a self-signed server certificate for 127.0.0.1
