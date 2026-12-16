@@ -256,6 +256,14 @@ func createHTTPRoundTripper(opt *Options) (http.RoundTripper, error) {
 		TLSClientConfig:       opt.TLS,
 		DisableCompression:    true,
 	}
+	// net/http detaches connection dials from the request context, so the
+	// request deadline does not bound the TLS handshake. Bound it by
+	// DialTimeout, like the native transport does. A non-positive value
+	// leaves TLSHandshakeTimeout unset, which preserves the existing
+	// behavior when DialTimeout is not configured.
+	if opt.DialTimeout > 0 {
+		rt.TLSHandshakeTimeout = opt.DialTimeout
+	}
 
 	if opt.DialContext != nil {
 		rt.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {

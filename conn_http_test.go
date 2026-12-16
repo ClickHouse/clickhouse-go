@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func TestCreateHTTPRoundTripper(t *testing.T) {
@@ -20,6 +21,50 @@ func TestCreateHTTPRoundTripper(t *testing.T) {
 	}
 	if !transportFnCalled {
 		t.Fatal("TransportFn not called")
+	}
+}
+
+func TestCreateHTTPRoundTripperTLSHandshakeTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		dialTimeout time.Duration
+		want        time.Duration
+	}{
+		{
+			name:        "bounds handshake by DialTimeout",
+			dialTimeout: 150 * time.Millisecond,
+			want:        150 * time.Millisecond,
+		},
+		{
+			name:        "zero keeps no timeout",
+			dialTimeout: 0,
+			want:        0,
+		},
+		{
+			name:        "negative keeps no timeout",
+			dialTimeout: -time.Second,
+			want:        0,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var transport *http.Transport
+			_, err := createHTTPRoundTripper(&Options{
+				DialTimeout: tt.dialTimeout,
+				TransportFunc: func(rt *http.Transport) (http.RoundTripper, error) {
+					transport = rt
+					return rt, nil
+				},
+			})
+			if err != nil {
+				t.Fatalf("can not set up client: %s", err)
+			}
+			if transport == nil {
+				t.Fatal("TransportFunc did not receive the transport")
+			}
+			if transport.TLSHandshakeTimeout != tt.want {
+				t.Fatalf("TLSHandshakeTimeout = %s, want %s", transport.TLSHandshakeTimeout, tt.want)
+			}
+		})
 	}
 }
 
