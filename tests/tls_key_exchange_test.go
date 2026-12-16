@@ -23,15 +23,15 @@ import (
 // (for example, with GODEBUG=tlsmlkem=0) skips.
 func TestCloudTLSKeyExchange(t *testing.T) {
 	SkipNotCloud(t)
+	if !runtimeOffersHybridGroup(t) {
+		t.Skipf("%s does not offer X25519MLKEM768 (for example, because of GODEBUG=tlsmlkem=0)", runtime.Version())
+	}
 	env, err := GetTestEnvironment(testSet)
 	require.NoError(t, err)
 
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		opts := ClientOptionsFromEnv(env, clickhouse.Settings{}, protocol == clickhouse.HTTP)
 		require.NotNil(t, opts.TLS, "the test needs CLICKHOUSE_USE_SSL=true")
-		if !runtimeOffersHybridGroup(t) {
-			t.Skipf("%s does not offer X25519MLKEM768 (for example, because of GODEBUG=tlsmlkem=0)", runtime.Version())
-		}
 		var (
 			mu     sync.Mutex
 			states []tls.ConnectionState
@@ -67,12 +67,14 @@ var errClientHelloRead = errors.New("the probe needs only the ClientHello")
 func runtimeOffersHybridGroup(t *testing.T) bool {
 	t.Helper()
 	clientConn, serverConn := net.Pipe()
+	// Also ends the client handshake when a require below stops the test.
+	defer serverConn.Close()
 	deadline := time.Now().Add(10 * time.Second)
 	require.NoError(t, clientConn.SetDeadline(deadline))
 	require.NoError(t, serverConn.SetDeadline(deadline))
 	clientErr := make(chan error, 1)
 	// The goroutine ends when the client handshake fails: the server stops it after the
-	// ClientHello, or the deadline does.
+	// ClientHello, the server end of the pipe closes, or the deadline passes.
 	go func() {
 		client := tls.Client(clientConn, &tls.Config{ServerName: "localhost"})
 		clientErr <- errors.Join(client.Handshake(), clientConn.Close())
