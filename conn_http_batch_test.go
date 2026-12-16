@@ -78,3 +78,53 @@ func TestBatchSendEncodeErrorSendsNoRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestBatchSendPartialErrorResponse(t *testing.T) {
+	const message = "Code: 60. DB::Exception: Table default.missing does not exist. (UNKNOWN_TABLE)"
+	for _, tc := range []struct {
+		name, code, body string
+	}{
+		{"with header", "60", message},
+		{"without header", "", message},
+		{"header only", "60", ""},
+		{"unrecognized body", "60", "partial proxy response"},
+		{"no exception", "", "partial proxy response"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				// Closing before the advertised length makes the body read fail
+				// after returning the available bytes.
+				w.Header().Set("Content-Length", "1024")
+				if tc.code != "" {
+					w.Header().Set(exceptionCodeHeader, tc.code)
+				}
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer srv.Close()
+			h := newTestHTTPConnect(t, srv.URL)
+			batch := newTestHTTPBatch(t, h, func(nativeTransport, error) {})
+			require.NoError(t, batch.Append(int64(1)))
+			err := batch.Send()
+			var httpErr *HTTPError
+			require.ErrorAs(t, err, &httpErr)
+			require.Equal(t, http.StatusNotFound, httpErr.StatusCode)
+			var ex *Exception
+			if tc.code == "" && tc.body != message {
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+				require.NotErrorAs(t, err, &ex)
+				return
+			}
+			require.ErrorAs(t, err, &ex)
+			require.Equal(t, int32(60), ex.Code)
+			if tc.body == message {
+				require.Equal(t, "UNKNOWN_TABLE", ex.CodeName)
+				require.Contains(t, ex.Message, "Table default.missing does not exist")
+				require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+			} else {
+				require.Contains(t, ex.Message, "failed to read response body")
+			}
+		})
+	}
+}
