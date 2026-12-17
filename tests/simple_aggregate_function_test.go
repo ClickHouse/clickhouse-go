@@ -21,7 +21,7 @@ func TestSimpleAggregateFunction(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 1, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 1, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

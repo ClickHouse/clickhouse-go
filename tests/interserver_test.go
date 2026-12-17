@@ -28,14 +28,14 @@ func TestInterserverSecretAuthenticatesAsInitialUser(t *testing.T) {
 	admin, err := TestClientWithDefaultSettings(env)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, admin.Close()) })
-	if !CheckMinServerServerVersion(admin, 23, 3, 0) {
+	if !CheckMinServerServerVersion(t, admin, 23, 3, 0) {
 		t.Skip("interserver-secret negotiation is exercised against >= 23.3 servers")
 	}
 	// ClickHouse 26.11 removed the pre-SECRET_V2 interserver mode
 	// (ClickHouse/ClickHouse#129053). It needs client protocol revision 54462
 	// (DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2), but the client sends 54460.
 	// Remove this skip when the client supports SECRET_V2.
-	if CheckMinServerServerVersion(admin, 26, 11, 0) {
+	if CheckMinServerServerVersion(t, admin, 26, 11, 0) {
 		t.Skip("interserver-secret V1 handshake is not supported by >= 26.11 servers; client SECRET_V2 support is pending")
 	}
 
@@ -102,13 +102,13 @@ func TestInterserverSecretWrongSecretRejected(t *testing.T) {
 	admin, err := TestClientWithDefaultSettings(env)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, admin.Close()) })
-	if !CheckMinServerServerVersion(admin, 23, 3, 0) {
+	if !CheckMinServerServerVersion(t, admin, 23, 3, 0) {
 		t.Skip("interserver-secret negotiation is exercised against >= 23.3 servers")
 	}
 	// On >= 26.11 servers the handshake fails on the client protocol revision
 	// before the secret is checked, so this test cannot prove that a wrong secret
 	// is rejected. See TestInterserverSecretAuthenticatesAsInitialUser.
-	if CheckMinServerServerVersion(admin, 26, 11, 0) {
+	if CheckMinServerServerVersion(t, admin, 26, 11, 0) {
 		t.Skip("interserver-secret V1 handshake is not supported by >= 26.11 servers; client SECRET_V2 support is pending")
 	}
 

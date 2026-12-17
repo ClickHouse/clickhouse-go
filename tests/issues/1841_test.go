@@ -42,7 +42,7 @@ func TestIssue1841_JSONSerializationVersion(t *testing.T) {
 		// PR #1850 §1: previously the pointer was misclassified as object mode
 		// and stored as "{}" — silent data loss.
 		t.Run("string pointer round-trips JSON content", func(t *testing.T) {
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 8, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 24, 8, 0) {
 				t.Skip("JSON unsupported on this server version")
 			}
 			require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS test_1841_string_ptr"))
@@ -77,7 +77,7 @@ func TestIssue1841_JSONSerializationVersion(t *testing.T) {
 			{"string then nil", false, jsonText, ""},
 		} {
 			t.Run("ordering — "+tc.name, func(t *testing.T) {
-				if !clickhouse_tests.CheckMinServerServerVersion(conn, 25, 2, 0) {
+				if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 25, 2, 0) {
 					t.Skip("Nullable(JSON) requires server 25.2+")
 				}
 				tableName := "test_1841_order_" + strings.ReplaceAll(tc.name, " ", "_")
@@ -125,7 +125,7 @@ func TestIssue1841_JSONSerializationVersion(t *testing.T) {
 		// 3. Mixing object and string modes in one block returns an error.
 		// PR #1850 §3: previously the second value was silently lost.
 		t.Run("mixed object then string errors", func(t *testing.T) {
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 8, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 24, 8, 0) {
 				t.Skip("JSON unsupported on this server version")
 			}
 			require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS test_1841_mixed"))
@@ -158,7 +158,7 @@ func TestIssue1841_JSONSerializationVersion(t *testing.T) {
 		// *json.RawMessage; the null mask returned to the Nullable wrapper
 		// also has to be the correct length so the bitmap matches the data.
 		t.Run("bulk Column.Append([]*string) with nil round-trips", func(t *testing.T) {
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 25, 2, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 25, 2, 0) {
 				t.Skip("Nullable(JSON) requires server 25.2+")
 			}
 			require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS test_1841_bulk"))
@@ -206,7 +206,7 @@ func TestIssue1841_JSONSerializationVersion(t *testing.T) {
 		// batch latched String at WriteStatePrefix and Reset() left
 		// serializationVersion at String, breaking the next batch.
 		t.Run("Reset clears mode after all-null batch", func(t *testing.T) {
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 25, 2, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 25, 2, 0) {
 				t.Skip("Nullable(JSON) requires server 25.2+")
 			}
 			require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS test_1841_reset"))

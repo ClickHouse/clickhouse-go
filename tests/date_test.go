@@ -232,6 +232,7 @@ func TestDateFlush(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		defer func() {
 			conn.Exec(ctx, "DROP TABLE IF EXISTS date_flush")
@@ -272,6 +273,7 @@ func TestDateTZ(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE date_tz (
@@ -281,7 +283,6 @@ func TestDateTZ(t *testing.T) {
 		`
 		conn.Exec(ctx, "DROP TABLE date_tz")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO date_tz")
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(
@@ -312,6 +313,7 @@ func TestCustomDate(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE date_custom (
@@ -320,7 +322,6 @@ func TestCustomDate(t *testing.T) {
 	`
 		conn.Exec(ctx, "DROP TABLE date_custom")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO date_custom")
 		require.NoError(t, err)
 		now := time.Now().UTC().Truncate(time.Hour)
@@ -384,6 +385,7 @@ func TestDateValuer(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		defer func() {
 			conn.Exec(ctx, "DROP TABLE IF EXISTS date_valuer")

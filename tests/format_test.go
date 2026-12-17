@@ -286,7 +286,7 @@ func TestFormatMidStreamExceptionCompressed(t *testing.T) {
 	}, nil, &clickhouse.Compression{Method: clickhouse.CompressionGZIP})
 	require.NoError(t, err)
 	// Checked before the stream below occupies the pooled connection.
-	taggedFraming := CheckMinServerServerVersion(conn, 25, 11, 0)
+	taggedFraming := CheckMinServerServerVersion(t, conn, 25, 11, 0)
 
 	ctx := clickhouse.Context(context.Background(), clickhouse.WithSettings(clickhouse.Settings{
 		"max_threads":               1,
@@ -341,7 +341,7 @@ func TestFormatCancellation(t *testing.T) {
 func TestFormatMarkerWithFramingInDataStreaming(t *testing.T) {
 	conn, err := GetNativeConnection(t, clickhouse.HTTP, nil, nil, nil)
 	require.NoError(t, err)
-	if !CheckMinServerServerVersion(conn, 25, 11, 0) {
+	if !CheckMinServerServerVersion(t, conn, 25, 11, 0) {
 		t.Skip("server does not send X-ClickHouse-Exception-Tag; marker alone is trusted best-effort")
 	}
 	ctx := context.Background()

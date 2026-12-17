@@ -14,7 +14,11 @@ func AsyncInsertHTTP() error {
 		return err
 	}
 	ctx := context.Background()
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0) {
+	ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 21, 12, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 	defer func() {
@@ -54,7 +58,11 @@ func AsyncInsertHTTP_WithBatch() error {
 		return err
 	}
 	ctx := context.Background()
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0) {
+	ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 21, 12, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 	defer func() {

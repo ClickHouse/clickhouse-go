@@ -23,7 +23,7 @@ func TestIssue1775_JSONMapScanOmitsAbsentKeys(t *testing.T) {
 	})
 	require.NoError(t, err, "open clickhouse")
 
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 24, 8, 0) {
+	if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 24, 8, 0) {
 		t.Skip("unsupported clickhouse version for JSON type")
 	}
 
