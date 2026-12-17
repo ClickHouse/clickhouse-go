@@ -41,6 +41,7 @@ func (col *Map) Reset() {
 	col.keys.Reset()
 	col.values.Reset()
 	col.offsets.Reset()
+	col.updateScanType()
 }
 
 func (col *Map) Name() string {
@@ -68,8 +69,15 @@ func (col *Map) parse(t Type, sc *ServerContext) (_ Interface, err error) {
 	if !col.keys.ScanType().Comparable() {
 		return nil, &UnsupportedColumnTypeError{t: t}
 	}
-	col.scanType = reflect.MapOf(col.keys.ScanType(), col.values.ScanType())
+	col.updateScanType()
 	return col, nil
+}
+
+// JSON values get their scan type from the serialization prefix and lose it on reset.
+func (col *Map) updateScanType() {
+	if elem := col.values.ScanType(); col.scanType == nil || col.scanType.Elem() != elem {
+		col.scanType = reflect.MapOf(col.keys.ScanType(), elem)
+	}
 }
 
 func (col *Map) Type() Type {
@@ -275,6 +283,7 @@ func (col *Map) ReadStatePrefix(reader *proto.Reader) error {
 		if err := serialize.ReadStatePrefix(reader); err != nil {
 			return err
 		}
+		col.updateScanType()
 	}
 	return nil
 }
@@ -293,6 +302,18 @@ func (col *Map) WriteStatePrefix(encoder *proto.Buffer) error {
 	return nil
 }
 
+func (col *Map) rowValue(i int) any {
+	// JSON.Row returns a pointer or bytes for database/sql, but map elements
+	// must match the JSON column's scan type.
+	if j, ok := col.values.(*JSON); ok {
+		if j.serializationVersion == JSONStringSerializationVersion {
+			return j.jsonStrings.Row(i, false)
+		}
+		return *j.rowAsJSON(i)
+	}
+	return col.values.Row(i, false)
+}
+
 func (col *Map) row(n int) reflect.Value {
 	var (
 		prev  int64
@@ -306,7 +327,7 @@ func (col *Map) row(n int) reflect.Value {
 		from = int(prev)
 	)
 	for next := 0; next < size; next++ {
-		mapValue := col.values.Row(from+next, false)
+		mapValue := col.rowValue(from + next)
 		var mapReflectValue reflect.Value
 		if mapValue == nil {
 			// Convert any nil to typed nil (such as nil *string) to preserve map element
