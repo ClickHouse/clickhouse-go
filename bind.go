@@ -118,9 +118,9 @@ func checkAllNamedArguments(args ...any) (bool, error) {
 // quoted identifier (backtick, double quote, or Unicode double quote “…”), a
 // string literal (single quote or Unicode single quote ‘…’), or a comment.
 //
-// ClickHouse comment syntax: single-line comments start with "--", "#" or "#!"
-// and run to the end of the line; block comments are delimited by "/*" and "*/"
-// and may be nested.
+// ClickHouse comment syntax: single-line comments start with "--", "//", "#"
+// or "#!" and run to the end of the line; block comments are delimited by "/*"
+// and "*/" and may be nested.
 //
 // ClickHouse 24.5+ also supports Unicode-quoted strings (‘…’, U+2018..U+2019)
 // and identifiers (“…”, U+201C..U+201D); inside them, neither backslash escapes
@@ -155,7 +155,7 @@ func (s *bindQuoteState) preservesEscapedQuestion() bool {
 
 // update consumes the byte at pos and advances the quote/comment state. It
 // returns the index of the last byte it consumed, which may be pos+1 when a
-// two-byte token (a doubled quote delimiter, "--", "/*" or "*/") or pos+2 when
+// two-byte token (a doubled quote delimiter, "--", "//", "/*" or "*/") or pos+2 when
 // a three-byte UTF-8 Unicode quote delimiter is recognized so the caller's loop
 // skips the remaining bytes. For ASCII quotes, doubled delimiters and backslash
 // escapes keep the scanner inside the current quoted context.
@@ -220,6 +220,10 @@ func (s *bindQuoteState) update(query string, pos int) int {
 			// "#" and "#!" both start a single-line comment.
 			s.inLineComment = true
 		case query[pos] == '-' && pos+1 < len(query) && query[pos+1] == '-':
+			s.inLineComment = true
+			return pos + 1
+		case query[pos] == '/' && pos+1 < len(query) && query[pos+1] == '/':
+			// "//" starts a single-line comment, like "--".
 			s.inLineComment = true
 			return pos + 1
 		case query[pos] == '/' && pos+1 < len(query) && query[pos+1] == '*':
