@@ -31,6 +31,7 @@ func TestSimpleStdString(t *testing.T) {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetConnectionFromDSN(dsn)
 			require.NoError(t, err)
+			requireCurrentDatabase(t, conn, env.Database)
 			const ddl = `CREATE TABLE std_test_string (Col1 String, Col2 Nullable(String)) Engine MergeTree() ORDER BY tuple()`
 			conn.Exec("DROP TABLE std_test_string")
 			defer func() {

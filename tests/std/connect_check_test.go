@@ -54,6 +54,7 @@ func TestStdConnCheck(t *testing.T) {
 			// We can only change the settings at the connection level.
 			// If we have only one connection, we change the settings specifically for that connection.
 			connect.SetMaxOpenConns(1)
+			requireCurrentDatabase(t, connect, env.Database)
 			_, err = connect.Exec("DROP TABLE IF EXISTS std_clickhouse_test_conn_check")
 			require.NoError(t, err)
 			_, err = connect.Exec(ddl)

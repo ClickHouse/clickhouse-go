@@ -519,6 +519,10 @@ func TestFreeBufOnConnRelease(t *testing.T) {
 	})
 	require.NoError(t, err)
 
+	var database string
+	require.NoError(t, conn.QueryRow(context.Background(), "SELECT currentDatabase()").Scan(&database))
+	require.Equal(t, env.Database, database)
+
 	require.NoError(t, conn.Exec(context.Background(), "DROP TABLE IF EXISTS TestFreeBufOnConnRelease"))
 	err = conn.Exec(context.Background(), "CREATE TABLE TestFreeBufOnConnRelease (Col1 String) Engine MergeTree() ORDER BY tuple()")
 	require.NoError(t, err)
