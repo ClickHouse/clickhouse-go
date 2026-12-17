@@ -90,6 +90,7 @@ func Test798Concurrent(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 	)
+	require.NoError(t, err)
 	ctx := context.Background()
 	const ddl = `
 			CREATE TABLE test_issue_798 (
@@ -102,7 +103,6 @@ func Test798Concurrent(t *testing.T) {
 	}()
 	require.NoError(t, conn.Exec(ctx, ddl))
 
-	require.NoError(t, err)
 	todo, done := int64(1000), int64(-1)
 	var wg sync.WaitGroup
 	wg.Add(10)

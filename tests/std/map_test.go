@@ -23,7 +23,7 @@ func TestStdMap(t *testing.T) {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetStdDSNConnection(protocol, useSSL, url.Values{})
 			require.NoError(t, err)
-			if !CheckMinServerVersion(conn, 21, 9, 0) {
+			if !CheckMinServerVersion(t, conn, 21, 9, 0) {
 				t.Skip(fmt.Errorf("unsupported clickhouse version"))
 				return
 			}
@@ -94,7 +94,7 @@ func TestStdMapParameterizedKey(t *testing.T) {
 			require.NoError(t, err)
 			t.Cleanup(func() { conn.Close() })
 
-			if !CheckMinServerVersion(conn, 24, 5, 0) {
+			if !CheckMinServerVersion(t, conn, 24, 5, 0) {
 				t.Skip(fmt.Errorf("unsupported clickhouse version"))
 				return
 			}
@@ -139,7 +139,7 @@ func TestStdInsertNilMap(t *testing.T) {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetStdDSNConnection(protocol, useSSL, url.Values{})
 			require.NoError(t, err)
-			if !CheckMinServerVersion(conn, 21, 9, 0) {
+			if !CheckMinServerVersion(t, conn, 21, 9, 0) {
 				t.Skip(fmt.Errorf("unsupported clickhouse version"))
 				return
 			}

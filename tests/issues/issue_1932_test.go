@@ -32,7 +32,7 @@ func TestIssue1932_LowCardinalityNullableScanClearsDest(t *testing.T) {
 	conn, err := clickhouse_tests.GetConnection("issues", t, clickhouse.Native, nil, nil, nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 19, 11, 0) {
+	if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 19, 11, 0) {
 		t.Skip("LowCardinality requires ClickHouse 19.11+")
 	}
 

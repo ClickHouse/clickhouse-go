@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,7 +21,7 @@ func TestSimpleFloat(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -92,7 +92,7 @@ func TestCustomFloat(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

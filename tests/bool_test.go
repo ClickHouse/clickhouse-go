@@ -5,9 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,7 +21,7 @@ func TestBool(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -86,7 +85,7 @@ func TestColumnarBool(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -157,7 +156,7 @@ func TestColumnarNullBool(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -226,11 +225,9 @@ func TestBoolFlush(t *testing.T) {
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO bool_flush")
 		require.NoError(t, err)
 		vals := [1000]bool{}
-		var src = rand.NewSource(time.Now().UnixNano())
-		var r = rand.New(src)
 
 		for i := 0; i < 1000; i++ {
-			vals[i] = r.Intn(2) != 0
+			vals[i] = rand.IntN(2) != 0
 			require.NoError(t, batch.Append(vals[i]))
 			require.Equal(t, 1, batch.Rows())
 			require.NoError(t, batch.Flush())
@@ -286,11 +283,9 @@ func TestBoolValuer(t *testing.T) {
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO bool_flush")
 		require.NoError(t, err)
 		vals := [1000]bool{}
-		var src = rand.NewSource(time.Now().UnixNano())
-		var r = rand.New(src)
 
 		for i := 0; i < 1000; i++ {
-			vals[i] = r.Intn(2) != 0
+			vals[i] = rand.IntN(2) != 0
 			require.NoError(t, batch.Append(testBoolSerializer{val: vals[i]}))
 		}
 		batch.Send()
@@ -323,6 +318,7 @@ func TestCustomBool(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE bool_custom (
@@ -331,7 +327,6 @@ func TestCustomBool(t *testing.T) {
 		`
 		conn.Exec(ctx, "DROP TABLE bool_custom")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO bool_custom")
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(true))

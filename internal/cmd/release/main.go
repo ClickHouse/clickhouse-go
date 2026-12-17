@@ -71,14 +71,14 @@ func main() {
 	runGoGenerate()
 	runGoFmt()
 
-	if err := gitHubOutputReleaseURLIfAvailable(releaseURL); err != nil {
+	if err := gitHubOutputIfAvailable(releaseURL, r.TagName); err != nil {
 		log.Fatalln(err)
 		return
 	}
 }
 
-func gitHubOutputReleaseURLIfAvailable(url string) error {
-	if len(url) == 0 {
+func gitHubOutputIfAvailable(url, tag string) error {
+	if len(url) == 0 && len(tag) == 0 {
 		return nil
 	}
 
@@ -94,8 +94,16 @@ func gitHubOutputReleaseURLIfAvailable(url string) error {
 
 	defer f.Close()
 
-	if _, err := fmt.Fprintf(f, "RELEASE_URL=%s\n", url); err != nil {
-		return err
+	if len(url) > 0 {
+		if _, err := fmt.Fprintf(f, "RELEASE_URL=%s\n", url); err != nil {
+			return err
+		}
+	}
+
+	if len(tag) > 0 {
+		if _, err := fmt.Fprintf(f, "RELEASE_TAG=%s\n", tag); err != nil {
+			return err
+		}
 	}
 
 	return nil

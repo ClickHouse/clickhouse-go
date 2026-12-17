@@ -14,7 +14,11 @@ func AsyncInsertNative() error {
 		return err
 	}
 	ctx := context.Background()
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0) {
+	ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 21, 12, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 	defer func() {
@@ -34,7 +38,7 @@ func AsyncInsertNative() error {
 		return err
 	}
 
-	ctx = clickhouse.Context(ctx, clickhouse.WithAsync(false))
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 0}))
 	{
 		for i := 0; i < 100; i++ {
 			err := conn.Exec(ctx, `INSERT INTO example VALUES (
@@ -54,7 +58,11 @@ func AsyncInsertNative_WithBatch() error {
 		return err
 	}
 	ctx := context.Background()
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0) {
+	ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 21, 12, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 	defer func() {
@@ -74,8 +82,8 @@ func AsyncInsertNative_WithBatch() error {
 		return err
 	}
 
-	// The batch uses only the context from PrepareBatch, so WithAsync must be on it.
-	ctx = clickhouse.Context(ctx, clickhouse.WithAsync(true))
+	// The batch uses only the context from PrepareBatch, so the async insert settings must be on it.
+	ctx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{"async_insert": 1, "wait_for_async_insert": 1}))
 	batch, err := conn.PrepareBatch(ctx, "INSERT INTO example")
 	if err != nil {
 		return err
