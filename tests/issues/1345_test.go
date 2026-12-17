@@ -21,11 +21,12 @@ func TestIssue1345(t *testing.T) {
 
 	// The database name keeps the special characters of the issue and gets a suffix for each
 	// run, so that two runs on one server (two CI runs on one ClickHouse Cloud service) do not
-	// drop the database of the other run.
+	// drop the database of the other run. CREATE DATABASE has no IF NOT EXISTS: a name that
+	// another run uses fails here, before the cleanup that drops the database is registered.
 	database := "_test_1345#$.ДБ_" + strings.ReplaceAll(uuid.NewString(), "-", "")
 	table := fmt.Sprintf("`%s`.`2. Таблица №2`", database)
 
-	require.NoError(t, conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`", database)))
+	require.NoError(t, conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE `%s`", database)))
 	t.Cleanup(func() {
 		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)))
 	})
