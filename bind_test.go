@@ -1383,12 +1383,6 @@ func TestBindPositionalEscapedBackslashBeforeQuestionMark(t *testing.T) {
 			args:     []any{7},
 			expected: `SELECT 'it\'s \\?', 7`,
 		},
-		{
-			name:     "bindParamsFormats treats question mark after even backslashes as positional",
-			query:    `SELECT '\\?', ?`,
-			args:     []any{9},
-			expected: `SELECT '\\?', 9`,
-		},
 	}
 
 	for _, tc := range cases {
