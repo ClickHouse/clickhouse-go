@@ -27,7 +27,9 @@ func TestStdUUID(t *testing.T) {
 
 	for name, dsn := range dsns {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
-			conn, err := GetConnectionFromDSNWithSessionID(dsn, "uuid_test_session")
+			// A new session for each run, so that another run on the same server does not share
+			// the session and its temporary table.
+			conn, err := GetConnectionFromDSNWithSessionID(dsn, "uuid_test_session-"+uuid.NewString())
 			require.NoError(t, err)
 
 			const ddl = `
@@ -78,7 +80,9 @@ func TestStdNullableUUID(t *testing.T) {
 	}
 	for name, dsn := range dsns {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
-			conn, err := GetConnectionFromDSNWithSessionID(dsn, "nullable_uuid_test_session")
+			// A new session for each run, so that another run on the same server does not share
+			// the session and its temporary table.
+			conn, err := GetConnectionFromDSNWithSessionID(dsn, "nullable_uuid_test_session-"+uuid.NewString())
 			require.NoError(t, err)
 
 			const ddl = `
