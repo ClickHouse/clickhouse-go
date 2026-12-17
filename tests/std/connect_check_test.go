@@ -3,10 +3,12 @@ package std
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ClickHouse/clickhouse-go/v2"
@@ -28,13 +30,16 @@ func TestStdConnCheck(t *testing.T) {
 	env, err := GetStdTestEnvironment()
 	require.NoError(t, err)
 
-	dsns := map[clickhouse.Protocol]string{clickhouse.Native: fmt.Sprintf("clickhouse://%s:%d?username=%s&password=%s", env.Host, env.Port, env.Username, env.Password),
-		clickhouse.HTTP: fmt.Sprintf("http://%s:%d?username=%s&password=%s", env.Host, env.HttpPort, env.Username, env.Password)}
+	// The table goes into the database of this run, so that two runs on one server (two CI
+	// runs on one ClickHouse Cloud service) do not drop or create the table of the other run.
+	database := url.PathEscape(env.Database)
+	dsns := map[clickhouse.Protocol]string{clickhouse.Native: fmt.Sprintf("clickhouse://%s:%d/%s?username=%s&password=%s", env.Host, env.Port, database, env.Username, env.Password),
+		clickhouse.HTTP: fmt.Sprintf("http://%s:%d/%s?username=%s&password=%s", env.Host, env.HttpPort, database, env.Username, env.Password)}
 	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	require.NoError(t, err)
 	if useSSL {
-		dsns = map[clickhouse.Protocol]string{clickhouse.Native: fmt.Sprintf("clickhouse://%s:%d?username=%s&password=%s&secure=true", env.Host, env.SslPort, env.Username, env.Password),
-			clickhouse.HTTP: fmt.Sprintf("https://%s:%d?username=%s&password=%s&secure=true", env.Host, env.HttpsPort, env.Username, env.Password)}
+		dsns = map[clickhouse.Protocol]string{clickhouse.Native: fmt.Sprintf("clickhouse://%s:%d/%s?username=%s&password=%s&secure=true", env.Host, env.SslPort, database, env.Username, env.Password),
+			clickhouse.HTTP: fmt.Sprintf("https://%s:%d/%s?username=%s&password=%s&secure=true", env.Host, env.HttpsPort, database, env.Username, env.Password)}
 	}
 	for name, dsn := range dsns {
 		if name == clickhouse.Native && useSSL {
@@ -42,7 +47,9 @@ func TestStdConnCheck(t *testing.T) {
 			continue
 		}
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
-			connect, err := GetConnectionFromDSNWithSessionID(dsn, "conn_test_session")
+			// Each run gets a new session. The server runs one query at a time in a session, so a
+			// fixed name lets two runs on one server send their queries into the same session.
+			connect, err := GetConnectionFromDSNWithSessionID(dsn, "conn_test_session-"+uuid.NewString())
 			require.NoError(t, err)
 			// We can only change the settings at the connection level.
 			// If we have only one connection, we change the settings specifically for that connection.

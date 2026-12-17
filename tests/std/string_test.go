@@ -3,6 +3,7 @@ package std
 import (
 	"database/sql"
 	"fmt"
+	"net/url"
 	"strconv"
 	"testing"
 
@@ -18,9 +19,12 @@ func TestSimpleStdString(t *testing.T) {
 	require.NoError(t, err)
 	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	require.NoError(t, err)
-	connectionString := fmt.Sprintf("http://%s:%d?username=%s&password=%s&dial_timeout=200ms&max_execution_time=60", env.Host, env.HttpPort, env.Username, env.Password)
+	// The table goes into the database of this run, so that two runs on one server (two CI
+	// runs on one ClickHouse Cloud service) do not drop or create the table of the other run.
+	database := url.PathEscape(env.Database)
+	connectionString := fmt.Sprintf("http://%s:%d/%s?username=%s&password=%s&dial_timeout=200ms&max_execution_time=60", env.Host, env.HttpPort, database, env.Username, env.Password)
 	if useSSL {
-		connectionString = fmt.Sprintf("https://%s:%d?username=%s&password=%s&dial_timeout=200ms&max_execution_time=60&secure=true", env.Host, env.HttpsPort, env.Username, env.Password)
+		connectionString = fmt.Sprintf("https://%s:%d/%s?username=%s&password=%s&dial_timeout=200ms&max_execution_time=60&secure=true", env.Host, env.HttpsPort, database, env.Username, env.Password)
 	}
 	dsns := map[string]string{"Http": connectionString}
 	for name, dsn := range dsns {
