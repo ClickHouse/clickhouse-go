@@ -115,42 +115,49 @@ func checkAllNamedArguments(args ...any) (bool, error) {
 
 // bindQuoteState tracks whether the scanner is currently inside a region of the
 // query where bind placeholders ('?', '$N', '@name') must NOT be substituted: a
-// quoted identifier (backtick or double quote), a string literal (single quote),
-// or a comment.
+// quoted identifier (backtick, double quote, or Unicode double quote “…”), a
+// string literal (single quote or Unicode single quote ‘…’), or a comment.
 //
 // ClickHouse comment syntax: single-line comments start with "--", "#" or "#!"
 // and run to the end of the line; block comments are delimited by "/*" and "*/"
 // and may be nested.
+//
+// ClickHouse 24.5+ also supports Unicode-quoted strings (‘…’, U+2018..U+2019)
+// and identifiers (“…”, U+201C..U+201D); inside them, neither backslash escapes
+// nor doubled quotes are recognized.
 type bindQuoteState struct {
-	inBacktick    bool
-	inSingle      bool
-	inDouble      bool
-	inLineComment bool
-	blockComment  int // nesting depth of /* */ comments (ClickHouse nests them)
-	afterHeredoc  int // index just after the last heredoc that skipHeredoc skipped
+	inBacktick      bool
+	inSingle        bool
+	inDouble        bool
+	unicodeQuoteEnd byte // 0 inactive, 0x99 inside ‘…’, 0x9D inside “…”
+	inLineComment   bool
+	blockComment    int // nesting depth of /* */ comments (ClickHouse nests them)
+	afterHeredoc    int // index just after the last heredoc that skipHeredoc skipped
 }
 
 // inProtectedContext reports whether the current position is inside a quoted
 // identifier, string literal, or comment: any region where '?', '$N' and
 // '@name' markers are part of the query text rather than bind placeholders.
 func (s *bindQuoteState) inProtectedContext() bool {
-	return s.inBacktick || s.inSingle || s.inDouble || s.inLineComment || s.blockComment > 0
+	return s.inBacktick || s.inSingle || s.inDouble || s.unicodeQuoteEnd != 0 || s.inLineComment || s.blockComment > 0
 }
 
-// inIdentifierOrComment reports whether the current position is inside a quoted
-// identifier (backtick or double quote) or a comment. In these contexts the
-// query text is passed through untouched, including any backslash that precedes
-// a '?'. This is deliberately distinct from a single-quoted string literal,
-// where a "\?" is unescaped to a literal "?" for backward compatibility (see
+// preservesEscapedQuestion reports whether the current position is inside a
+// quoted identifier (backtick, double quote, or Unicode double quote), a
+// Unicode-quoted string literal, or a comment. In these contexts the query text
+// is passed through untouched, including any backslash that precedes a '?'.
+// This is deliberately distinct from an ASCII single-quoted string literal,
+// where "\?" is unescaped to a literal "?" for backward compatibility (see
 // bindPositional).
-func (s *bindQuoteState) inIdentifierOrComment() bool {
-	return s.inBacktick || s.inDouble || s.inLineComment || s.blockComment > 0
+func (s *bindQuoteState) preservesEscapedQuestion() bool {
+	return s.inBacktick || s.inDouble || s.unicodeQuoteEnd != 0 || s.inLineComment || s.blockComment > 0
 }
 
 // update consumes the byte at pos and advances the quote/comment state. It
 // returns the index of the last byte it consumed, which may be pos+1 when a
-// two-byte token (a doubled quote delimiter, "--", "/*" or "*/") is recognized
-// so the caller's loop skips the second byte. Doubled delimiters and backslash
+// two-byte token (a doubled quote delimiter, "--", "/*" or "*/") or pos+2 when
+// a three-byte UTF-8 Unicode quote delimiter is recognized so the caller's loop
+// skips the remaining bytes. For ASCII quotes, doubled delimiters and backslash
 // escapes keep the scanner inside the current quoted context.
 func (s *bindQuoteState) update(query string, pos int) int {
 	switch {
@@ -189,6 +196,11 @@ func (s *bindQuoteState) update(query string, pos int) int {
 			}
 			s.inDouble = false
 		}
+	case s.unicodeQuoteEnd != 0:
+		if pos+2 < len(query) && query[pos] == 0xE2 && query[pos+1] == 0x80 && query[pos+2] == s.unicodeQuoteEnd {
+			s.unicodeQuoteEnd = 0
+			return pos + 2
+		}
 	default:
 		// Raw context: a backslash-escaped delimiter does not open anything.
 		if isEscaped(query, pos) {
@@ -201,6 +213,9 @@ func (s *bindQuoteState) update(query string, pos int) int {
 			s.inSingle = true
 		case query[pos] == '"':
 			s.inDouble = true
+		case query[pos] == 0xE2 && pos+2 < len(query) && query[pos+1] == 0x80 && (query[pos+2] == 0x98 || query[pos+2] == 0x9C):
+			s.unicodeQuoteEnd = query[pos+2] + 1
+			return pos + 2
 		case query[pos] == '#':
 			// "#" and "#!" both start a single-line comment.
 			s.inLineComment = true
@@ -312,12 +327,11 @@ func bindPositional(tz *time.Location, query string, args ...any) (_ string, err
 			i = end
 			continue
 		}
-		// It's fine looping through the query string as bytes, because the (fixed) characters we're looking for
-		// are in the ASCII range to won't take up more than one byte.
 		if query[i] == '?' {
-			// Inside identifier quotes or comments the text is passed through
-			// unchanged, including any backslash that precedes the '?'.
-			if state.inIdentifierOrComment() {
+			// Inside quoted identifiers, Unicode-quoted literals, or comments,
+			// the text is passed through unchanged, including any backslash
+			// that precedes the '?'.
+			if state.preservesEscapedQuestion() {
 				continue
 			}
 			if i > 0 && query[i-1] == '\\' {
