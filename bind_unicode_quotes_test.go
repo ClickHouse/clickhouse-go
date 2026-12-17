@@ -57,6 +57,11 @@ func TestBindUnicodeQuotes(t *testing.T) {
 		{"non_quote_e2_minus_sign", "SELECT 5 \u2212 ?", []any{7}, "SELECT 5 \u2212 7"},
 		{"stray_closing_single_quote", "SELECT ’, ?", []any{7}, "SELECT ’, 7"},
 		{"stray_closing_double_quote", "SELECT ”, ?", []any{7}, "SELECT ”, 7"},
+
+		// Opening Unicode quotes inside ASCII strings, comments, or heredocs open nothing.
+		{"unicode_open_inside_ascii_string", "SELECT 'x‘', ?, ‘?’", []any{7}, "SELECT 'x‘', 7, ‘?’"},
+		{"unicode_open_inside_block_comment", "SELECT /* ‘ */ ?", []any{7}, "SELECT /* ‘ */ 7"},
+		{"unicode_open_inside_heredoc", "SELECT $$‘$$, ?", []any{7}, "SELECT $$‘$$, 7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := bind(time.UTC, tc.query, tc.args...)
