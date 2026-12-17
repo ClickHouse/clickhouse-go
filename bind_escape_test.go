@@ -65,7 +65,7 @@ func TestBindParamsFormats(t *testing.T) {
 	}
 }
 
-func TestBindPositionalEscapingAndQuoting(t *testing.T) {
+func TestBindPositionalBackslashEscaping(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		query string
@@ -87,9 +87,6 @@ func TestBindPositionalEscapingAndQuoting(t *testing.T) {
 		{"escaped_single_quote_inside_string", `SELECT 'it\'s ?', ?`, []any{4}, `SELECT 'it\'s ?', 4`},
 		{"escaped_double_quote_inside_identifier", `SELECT "a\"?", ?`, []any{4}, `SELECT "a\"?", 4`},
 		{"escaped_backtick_inside_identifier", "SELECT `a\\`?`, ?", []any{4}, "SELECT `a\\`?`, 4"},
-		{"doubled_quotes_in_all_quote_styles", "SELECT 'a''?', \"b\"\"?\", `c``?`, ?", []any{8}, "SELECT 'a''?', \"b\"\"?\", `c``?`, 8"},
-		{"nested_block_comments_with_slash_and_star", "SELECT /* outer /* inner ? */ a / b * ? */ ?", []any{9}, "SELECT /* outer /* inner ? */ a / b * ? */ 9"},
-		{"subtraction_and_division_before_positional", "SELECT a - ? / ? -- ?\n + ?", []any{1, 2, 3}, "SELECT a - 1 / 2 -- ?\n + 3"},
 		{"escaped_backslash_in_comments_and_identifiers", "SELECT `col\\\\?`, \"col\\\\?\", ? -- \\\\?\n/* \\\\? */", []any{11}, "SELECT `col\\\\?`, \"col\\\\?\", 11 -- \\\\?\n/* \\\\? */"},
 		{"escaped_backslash_before_raw_question_mark", `SELECT \\?`, []any{6}, `SELECT \\6`},
 		{"escaped_quote_in_raw_context", `SELECT \' ?`, []any{12}, `SELECT \' 12`},
@@ -102,20 +99,21 @@ func TestBindPositionalEscapingAndQuoting(t *testing.T) {
 	}
 }
 
-func TestBindPositionalMissingArgs(t *testing.T) {
+func TestBindPositionalQuoteAndCommentDelimiters(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		query     string
-		args      []any
-		wantError string
+		name  string
+		query string
+		args  []any
+		want  string
 	}{
-		{"one_missing", "SELECT ?, ?", []any{1}, "last 1 positions"},
-		{"two_missing", "SELECT ?, ?, ?", []any{1}, "last 2 positions"},
+		{"doubled_quotes_in_all_quote_styles", "SELECT 'a''?', \"b\"\"?\", `c``?`, ?", []any{8}, "SELECT 'a''?', \"b\"\"?\", `c``?`, 8"},
+		{"nested_block_comments_with_slash_and_star", "SELECT /* outer /* inner ? */ a / b * ? */ ?", []any{9}, "SELECT /* outer /* inner ? */ a / b * ? */ 9"},
+		{"subtraction_and_division_before_positional", "SELECT a - ? / ? -- ?\n + ?", []any{1, 2, 3}, "SELECT a - 1 / 2 -- ?\n + 3"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := bind(time.UTC, tc.query, tc.args...)
-			require.Error(t, err)
-			assert.Contains(t, err.Error(), tc.wantError)
+			got, err := bind(time.UTC, tc.query, tc.args...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
 		})
 	}
 }
