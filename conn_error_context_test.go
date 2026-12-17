@@ -1,10 +1,12 @@
 package clickhouse
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
@@ -27,6 +29,7 @@ type mockNetConn struct {
 	writeErr   error
 	closed     bool
 	closeCount int
+	closeErr   error
 }
 
 func (m *mockNetConn) Read(b []byte) (n int, err error) {
@@ -46,7 +49,7 @@ func (m *mockNetConn) Write(b []byte) (n int, err error) {
 func (m *mockNetConn) Close() error {
 	m.closed = true
 	m.closeCount++
-	return nil
+	return m.closeErr
 }
 
 func (m *mockNetConn) LocalAddr() net.Addr {
@@ -377,4 +380,22 @@ func TestSendData_ClosesSocketOnFinalFlushError(t *testing.T) {
 			assert.Equal(t, 1, mockConn.closeCount)
 		})
 	}
+}
+
+// TestSendData_DoesNotLogAlreadyClosedSocket verifies that a socket a context watchdog has
+// already closed does not produce a spurious "use of closed network connection" log entry.
+func TestSendData_DoesNotLogAlreadyClosedSocket(t *testing.T) {
+	var logs bytes.Buffer
+	mockConn := &mockNetConn{writeErr: syscall.EPIPE, closeErr: net.ErrClosed}
+	conn := createMockConnect(mockConn)
+	conn.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	block := proto.NewBlock()
+	require.NoError(t, block.AddColumn("col1", "Int32"))
+	require.NoError(t, block.Append(int32(1)))
+
+	require.Error(t, conn.sendData(block, ""))
+	assert.True(t, conn.isClosed())
+	assert.Equal(t, 1, mockConn.closeCount)
+	assert.NotContains(t, logs.String(), "close socket of broken connection")
 }
