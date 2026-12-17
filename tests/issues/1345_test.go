@@ -2,8 +2,11 @@ package issues
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ClickHouse/clickhouse-go/v2/tests"
@@ -14,16 +17,22 @@ func TestIssue1345(t *testing.T) {
 
 	conn, err := tests.GetConnectionTCP("issues", nil, nil, nil)
 	require.NoError(t, err)
-	defer conn.Close()
+	t.Cleanup(func() { conn.Close() })
 
-	require.NoError(t, conn.Exec(ctx, "CREATE DATABASE IF NOT EXISTS `_test_1345#$.ДБ`"))
-	defer func() {
-		require.NoError(t, conn.Exec(ctx, "DROP DATABASE IF EXISTS `_test_1345#$.ДБ`"))
-	}()
+	// The database name keeps the special characters of the issue and gets a suffix for each
+	// run, so that two runs on one server (two CI runs on one ClickHouse Cloud service) do not
+	// drop the database of the other run.
+	database := "_test_1345#$.ДБ_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	table := fmt.Sprintf("`%s`.`2. Таблица №2`", database)
 
-	require.NoError(t, conn.Exec(ctx, "CREATE  TABLE  IF NOT EXISTS `_test_1345#$.ДБ`.`2. Таблица №2` (i UInt64, s String) ENGINE = MergeTree ORDER BY tuple()"))
+	require.NoError(t, conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE IF NOT EXISTS `%s`", database)))
+	t.Cleanup(func() {
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)))
+	})
 
-	batch, err := conn.PrepareBatch(ctx, "INSERT INTO `_test_1345#$.ДБ`.`2. Таблица №2`")
+	require.NoError(t, conn.Exec(ctx, "CREATE  TABLE  IF NOT EXISTS "+table+" (i UInt64, s String) ENGINE = MergeTree ORDER BY tuple()"))
+
+	batch, err := conn.PrepareBatch(ctx, "INSERT INTO "+table)
 	require.NoError(t, err)
 
 	var (
@@ -37,7 +46,7 @@ func TestIssue1345(t *testing.T) {
 	err = batch.Send()
 	require.NoError(t, err)
 
-	rows, err := conn.Query(ctx, "SELECT * FROM `_test_1345#$.ДБ`.`2. Таблица №2`")
+	rows, err := conn.Query(ctx, "SELECT * FROM "+table)
 	require.NoError(t, err)
 
 	require.True(t, rows.Next())
