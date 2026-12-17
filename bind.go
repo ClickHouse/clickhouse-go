@@ -284,7 +284,7 @@ func bindParamsFormats(query string) (haveNumeric, havePositional bool) {
 		}
 		if !state.inProtectedContext() {
 			switch {
-			case query[i] == '?' && (i == 0 || query[i-1] != '\\'):
+			case query[i] == '?' && !isEscaped(query, i):
 				havePositional = true
 			case query[i] == '$' && i+1 < len(query) && isDigit(query[i+1]):
 				haveNumeric = true
@@ -320,10 +320,12 @@ func bindPositional(tz *time.Location, query string, args ...any) (_ string, err
 			if state.inIdentifierOrComment() {
 				continue
 			}
-			if i > 0 && query[i-1] == '\\' {
-				// Escaped "\?" becomes a literal "?" (the backslash is dropped).
-				// Applies in raw and single-quoted contexts; kept for backward
-				// compatibility.
+			if isEscaped(query, i) {
+				// Escaped "\?" (odd number of preceding backslashes) becomes a
+				// literal "?" (the escaping backslash is dropped). An even
+				// number of backslashes (e.g. "\\?") escapes the backslash
+				// itself, not the "?". Applies in raw and single-quoted
+				// contexts; kept for backward compatibility.
 				buf = append(buf, query[lastMatchIndex+1:i-1]...)
 				buf = append(buf, '?')
 				lastMatchIndex = i
