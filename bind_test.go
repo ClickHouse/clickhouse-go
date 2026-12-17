@@ -1351,3 +1351,51 @@ func TestBindDuration_Time64Precision(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "SELECT map('a', '00:00:01.123')", q)
 }
+
+func TestBindPositionalEscapedBackslashBeforeQuestionMark(t *testing.T) {
+	cases := []struct {
+		name     string
+		query    string
+		args     []any
+		expected string
+	}{
+		{
+			name:     "INSERT string literal with escaped backslash before question mark",
+			query:    `INSERT INTO t (id, pattern) VALUES (?, '\\?')`,
+			args:     []any{1},
+			expected: `INSERT INTO t (id, pattern) VALUES (1, '\\?')`,
+		},
+		{
+			name:     "INSERT string literal with two escaped backslashes before question mark",
+			query:    `INSERT INTO t (id, pattern) VALUES (?, '\\\\?')`,
+			args:     []any{1},
+			expected: `INSERT INTO t (id, pattern) VALUES (1, '\\\\?')`,
+		},
+		{
+			name:     "SELECT with RE2 regex matching literal question mark",
+			query:    `SELECT id FROM urls WHERE id = ? AND match(url, 'foo\\?bar')`,
+			args:     []any{42},
+			expected: `SELECT id FROM urls WHERE id = 42 AND match(url, 'foo\\?bar')`,
+		},
+		{
+			name:     "SELECT with escaped single quote and escaped backslash before question mark",
+			query:    `SELECT 'it\'s \\?', ?`,
+			args:     []any{7},
+			expected: `SELECT 'it\'s \\?', 7`,
+		},
+		{
+			name:     "bindParamsFormats treats question mark after even backslashes as positional",
+			query:    `SELECT '\\?', ?`,
+			args:     []any{9},
+			expected: `SELECT '\\?', 9`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actual, err := bind(time.UTC, tc.query, tc.args...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.expected, actual)
+		})
+	}
+}
