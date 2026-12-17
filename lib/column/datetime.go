@@ -13,11 +13,6 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/timezone"
 )
 
-var (
-	minDateTime, _ = time.Parse("2006-01-02 15:04:05", "1970-01-01 00:00:00")
-	maxDateTime, _ = time.Parse("2006-01-02 15:04:05", "2105-12-31 23:59:59")
-)
-
 const (
 	defaultDateTimeFormatNoZone   = "2006-01-02 15:04:05"
 	defaultDateTimeFormatWithZone = "2006-01-02 15:04:05 -07:00"

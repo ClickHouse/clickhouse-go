@@ -1,9 +1,28 @@
 package circular
 
 import (
+	"iter"
 	"reflect"
 	"testing"
 )
+
+// all returns an iterator over all elements in the queue in FIFO order.
+// The iterator yields (index, value) pairs where index is 0-based from the head.
+func (q *Queue[T]) all() iter.Seq2[int, T] {
+	return func(yield func(int, T) bool) {
+		if q.IsEmpty() {
+			return
+		}
+
+		current := q.head
+		for idx := 0; idx < q.len; idx++ {
+			if !yield(idx, q.data[current]) {
+				return
+			}
+			current = q.next(current)
+		}
+	}
+}
 
 func TestQueue_NewAndCapacity(t *testing.T) {
 	b := New[int](5)
