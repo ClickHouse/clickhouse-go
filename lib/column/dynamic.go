@@ -91,6 +91,18 @@ func (c *Dynamic) addColumn(col Interface) int {
 	return colIndex
 }
 
+// variantIndexOf returns the index of the variant whose type is the same type
+// as typeName, written another way, or -1.
+func (c *Dynamic) variantIndexOf(typeName string) int {
+	want := canonicalTypeString(typeName)
+	for i, name := range c.deprecated.typeNames {
+		if canonicalTypeString(name) == want {
+			return i
+		}
+	}
+	return -1
+}
+
 func (c *Dynamic) Name() string {
 	return c.name
 }
@@ -245,6 +257,8 @@ func (c *Dynamic) AppendRow(v any) error {
 	}
 
 	if requestedType != "" {
+		// An alias (BIGINT) is stored under its canonical type (Int64).
+		requestedType = string(canonicalTypeName(Type(requestedType)))
 		var col Interface
 		colIndex, ok := c.columnIndexByType[requestedType]
 		if ok {
@@ -255,8 +269,14 @@ func (c *Dynamic) AppendRow(v any) error {
 				return fmt.Errorf("value \"%v\" cannot be stored in dynamic column %s with requested type %s: unable to append type: %w", v, c.chType, requestedType, err)
 			}
 
-			colIndex = c.addColumn(newCol)
-			col = newCol
+			// A wrapper with an alias inside, such as Array(TEXT), can name a
+			// type that is already a variant (Array(String)).
+			if colIndex = c.variantIndexOf(requestedType); colIndex >= 0 {
+				col = c.columns[colIndex]
+			} else {
+				colIndex = c.addColumn(newCol)
+				col = newCol
+			}
 		}
 
 		if err := col.AppendRow(v); err != nil {
