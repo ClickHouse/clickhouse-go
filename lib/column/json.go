@@ -133,22 +133,21 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
-		typedPathParts := strings.SplitN(typePart, " ", 2)
-		if len(typedPathParts) != 2 {
+		path, typeName, ok := strings.Cut(typePart, " ")
+		if !ok {
 			continue
 		}
 
-		// SHARED affects MergeTree storage only. Keep a literal SHARED path
-		// when the remainder is just a type, including e.g. Decimal(10, 2).
-		if typedPathParts[0] == "SHARED" {
-			path, typ, ok := strings.Cut(strings.TrimSpace(typedPathParts[1]), " ")
-			if ok && !strings.Contains(path, "(") {
-				typedPathParts[0], typedPathParts[1] = path, typ
+		// SHARED only affects MergeTree storage. As with tuple elements,
+		// a quoted name may contain spaces or parentheses, while a type
+		// alone (e.g. Decimal(10, 2)) leaves SHARED as the literal path.
+		typedPath := strings.Trim(path, "`")
+		typeName = strings.TrimSpace(typeName)
+		if path == "SHARED" {
+			if name, typ := splitTupleElement(typeName); name != "" {
+				typedPath, typeName = name, typ
 			}
 		}
-
-		typedPath := strings.Trim(typedPathParts[0], "`")
-		typeName := strings.TrimSpace(typedPathParts[1])
 
 		c.typedPaths = append(c.typedPaths, typedPath)
 		c.typedPathsIndex[typedPath] = len(c.typedPaths) - 1
@@ -1097,6 +1096,14 @@ func splitWithDelimiters(s string) []string {
 	inBackticks := false
 
 	for i := 0; i < len(s); i++ {
+		if inBackticks && s[i] != '`' {
+			currentPart.WriteByte(s[i])
+			if s[i] == '\\' && i+1 < len(s) {
+				i++
+				currentPart.WriteByte(s[i])
+			}
+			continue
+		}
 		switch s[i] {
 		case '`':
 			inBackticks = !inBackticks
@@ -1108,7 +1115,7 @@ func splitWithDelimiters(s string) []string {
 			brackets--
 			currentPart.WriteByte(s[i])
 		case ',':
-			if !inBackticks && brackets == 0 {
+			if brackets == 0 {
 				parts = append(parts, currentPart.String())
 				currentPart.Reset()
 			} else {

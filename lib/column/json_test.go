@@ -770,3 +770,15 @@ func TestJSONSharedTypedPaths(t *testing.T) {
 		require.Equal(t, []string{"SHARED"}, literal.typedPaths)
 	}
 }
+
+func TestJSONSharedQuotedPath(t *testing.T) {
+	for _, path := range []string{"value(x)", "cost (USD)", "start("} {
+		t.Run(path, func(t *testing.T) {
+			typ := Type("JSON(SHARED `" + path + "` Decimal(10, 2), b String)")
+			col, err := (&JSON{}).parse(typ, &ServerContext{})
+			require.NoError(t, err)
+			require.Equal(t, []string{path, "b"}, col.typedPaths)
+			require.Equal(t, Type("Decimal(10, 2)"), col.typedColumns[0].Type())
+		})
+	}
+}
