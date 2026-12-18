@@ -718,7 +718,7 @@ func (h *httpConnect) readRawResponse(response *http.Response) (body []byte, err
 
 	body, err = io.ReadAll(io.LimitReader(reader, maxErrorBodySize))
 	if err != nil && !errors.Is(err, io.EOF) {
-		return nil, err
+		return body, err
 	}
 
 	if h.compression == CompressionLZ4 || h.compression == CompressionZSTD {
@@ -845,10 +845,16 @@ func (h *httpConnect) executeRequest(req *http.Request) (*http.Response, error) 
 		defer discardAndClose(resp.Body)
 		msgBytes, err := h.readRawResponse(resp)
 		if err != nil {
-			// Body is unreadable (e.g. a plain-text error body on a connection
-			// whose reader expects native compression). The exception code
-			// header can still yield a typed *Exception, with a degraded message.
-			if ex := parseHTTPException("", resp.Header.Get(exceptionCodeHeader), resp.Header.Get(exceptionNameHeader)); ex != nil {
+			// A server rejecting a large upload can close the connection
+			// after sending its exception. Trust only a recognizable exception
+			// prefix here; the partial bytes may still be compressed.
+			code, name := resp.Header.Get(exceptionCodeHeader), resp.Header.Get(exceptionNameHeader)
+			if httpExceptionCodeRe.Match(bytes.TrimSpace(msgBytes)) {
+				if ex := parseHTTPException(string(msgBytes), code, name); ex != nil && ex.Name != "" {
+					return nil, &HTTPError{StatusCode: resp.StatusCode, Err: fmt.Errorf("%w (reading response body: %w)", ex, err)}
+				}
+			}
+			if ex := parseHTTPException("", code, name); ex != nil {
 				ex.Message = fmt.Sprintf("failed to read response body: %v", err)
 				return nil, &HTTPError{StatusCode: resp.StatusCode, Err: ex}
 			}
