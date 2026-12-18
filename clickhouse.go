@@ -42,6 +42,7 @@ var (
 	ErrClusterSecretRequiresUsername = errors.New("clickhouse: cluster secret requires an explicit auth username so the impersonated user is never the implicit \"default\"")
 	ErrClusterSecretWithJWT          = errors.New("clickhouse: cluster secret cannot be combined with JWT authentication")
 	ErrFormatNativeUnsupported       = errors.New("clickhouse: QueryFormat and InsertFormat are only supported over the HTTP protocol, where the server converts every format; connect with Options{Protocol: clickhouse.HTTP} or an http:// DSN")
+	ErrHTTPRedirectNotAllowed        = errors.New("clickhouse: HTTP redirects are not allowed; configure the target endpoint directly")
 
 	errConnMaxLifetimeExceeded = errors.New("clickhouse: connection max lifetime exceeded")
 )
