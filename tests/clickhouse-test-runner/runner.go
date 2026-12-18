@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"strconv"
@@ -356,16 +355,6 @@ func (r *runner) execute(ctx context.Context, sql string) error {
 		query = sql
 	}
 	rows, err := r.conn.Query(ctx, query)
-	//nolint:errorlint // Only the bare io.EOF sentinel, not a wrapped one.
-	if err == io.EOF && r.protocol == clickhouse.Native {
-		// The statement returned no result block, for example
-		// `WITH ... INSERT`. For the ServerEndOfStream packet, clickhouse-go
-		// returns the bare io.EOF, and it closes the connection. A read
-		// failure (a disconnect, a truncated block) wraps io.EOF with %w; it
-		// must stay an error, or a failed query looks like an empty result.
-		r.needsReset = true
-		return nil
-	}
 	if err != nil {
 		return err
 	}
