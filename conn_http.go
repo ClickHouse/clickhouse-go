@@ -215,7 +215,8 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 		logger:      logger,
 		opt:         opt,
 		client: &http.Client{
-			Transport: rt,
+			Transport:     rt,
+			CheckRedirect: rejectHTTPRedirect,
 		},
 		url:             u,
 		revision:        ClientTCPProtocolVersion, // Preflight uses hardcoded revision, may break older versions.
@@ -230,12 +231,33 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 
 	handshake, err := conn.queryHello(ctx, func(nativeTransport, error) {})
 	if err != nil {
+		_ = conn.close()
 		return nil, fmt.Errorf("failed to query server hello: %w", err)
 	}
 	conn.handshake = handshake
 	conn.revision = conn.handshake.Revision
 
 	return &conn, nil
+}
+
+func rejectHTTPRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func isHTTPRedirect(resp *http.Response) bool {
+	if resp == nil || resp.Header.Get("Location") == "" {
+		return false
+	}
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
 }
 
 func createHTTPRoundTripper(opt *Options) (http.RoundTripper, error) {
@@ -842,6 +864,10 @@ func (h *httpConnect) executeRequest(req *http.Request) (*http.Response, error) 
 	h.wroteBytes.Store(true)
 
 	if resp.StatusCode != http.StatusOK {
+		if isHTTPRedirect(resp) {
+			_ = resp.Body.Close()
+			return nil, &HTTPError{StatusCode: resp.StatusCode, Err: ErrHTTPRedirectNotAllowed}
+		}
 		defer discardAndClose(resp.Body)
 		msgBytes, err := h.readRawResponse(resp)
 		if err != nil {
