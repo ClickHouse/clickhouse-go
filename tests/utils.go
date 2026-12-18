@@ -19,6 +19,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -60,30 +61,50 @@ type ClickHouseTestEnvironment struct {
 }
 
 func (env *ClickHouseTestEnvironment) setVersion() error {
-	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	req, err := env.versionRequestSettings()
 	if err != nil {
 		return err
 	}
-	port := env.Port
-	var tlsConfig *tls.Config
+	return env.readVersion(req)
+}
+
+// versionRequest holds the connection settings of a server version request.
+type versionRequest struct {
+	addr      string
+	tlsConfig *tls.Config // nil for no TLS
+	timeout   time.Duration
+}
+
+func (env *ClickHouseTestEnvironment) versionRequestSettings() (versionRequest, error) {
+	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
+	if err != nil {
+		return versionRequest{}, err
+	}
+	req := versionRequest{addr: fmt.Sprintf("%s:%d", env.Host, env.Port)}
 	if useSSL {
-		tlsConfig = &tls.Config{}
-		port = env.SslPort
+		req.addr = fmt.Sprintf("%s:%d", env.Host, env.SslPort)
+		req.tlsConfig = &tls.Config{}
 	}
 	timeout, err := strconv.Atoi(GetEnv("CLICKHOUSE_DIAL_TIMEOUT", "10"))
 	if err != nil {
-		return err
+		return versionRequest{}, err
 	}
+	req.timeout = time.Duration(timeout) * time.Second
+	return req, nil
+}
+
+// readVersion sets env.Version to the version of the server of req.
+func (env *ClickHouseTestEnvironment) readVersion(req versionRequest) error {
 	conn, err := clickhouse.Open(&clickhouse.Options{
-		Addr:     []string{fmt.Sprintf("%s:%d", env.Host, port)},
+		Addr:     []string{req.addr},
 		Settings: nil,
 		Auth: clickhouse.Auth{
 			Database: "default",
 			Username: env.Username,
 			Password: env.Password,
 		},
-		TLS:         tlsConfig,
-		DialTimeout: time.Duration(timeout) * time.Second,
+		TLS:         req.tlsConfig,
+		DialTimeout: req.timeout,
 	})
 	if err != nil {
 		return err
@@ -94,6 +115,56 @@ func (env *ClickHouseTestEnvironment) setVersion() error {
 		return fmt.Errorf("get the server version of the test environment: %w", err)
 	}
 	env.Version = v.Version
+	return nil
+}
+
+// externalServer identifies the server and the user of a version request.
+type externalServer struct {
+	addr     string
+	tls      bool
+	username string
+	password string
+}
+
+// externalVersion is the server version of one externalServer.
+type externalVersion struct {
+	mu      sync.Mutex
+	version proto.Version
+	read    bool
+}
+
+var (
+	externalVersionsMu sync.Mutex
+	externalVersions   = map[externalServer]*externalVersion{}
+)
+
+// setExternalVersion sets env.Version for an external server. It reads the version of each
+// server only once in the test process, so that each helper call does not open one more
+// connection. A failed request is not kept: it fails only the calling test.
+func (env *ClickHouseTestEnvironment) setExternalVersion() error {
+	req, err := env.versionRequestSettings()
+	if err != nil {
+		return err
+	}
+	key := externalServer{addr: req.addr, tls: req.tlsConfig != nil, username: env.Username, password: env.Password}
+	externalVersionsMu.Lock()
+	v, ok := externalVersions[key]
+	if !ok {
+		v = &externalVersion{}
+		externalVersions[key] = v
+	}
+	externalVersionsMu.Unlock()
+	// The lock of the server is held during the request, so that concurrent calls for one
+	// server make one request, and a slow server does not delay the calls for other servers.
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.read {
+		if err := env.readVersion(req); err != nil {
+			return err
+		}
+		v.version, v.read = env.Version, true
+	}
+	env.Version = v.version
 	return nil
 }
 
@@ -378,7 +449,7 @@ func GetExternalTestEnvironment(testSet string) (ClickHouseTestEnvironment, erro
 		Host:      GetEnv("CLICKHOUSE_HOST", "localhost"),
 		Database:  GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	if err := env.setVersion(); err != nil {
+	if err := env.setExternalVersion(); err != nil {
 		return ClickHouseTestEnvironment{}, err
 	}
 	return env, nil
