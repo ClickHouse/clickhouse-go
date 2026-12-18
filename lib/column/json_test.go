@@ -737,3 +737,48 @@ func TestJSONAppendRejectsNonSlice(t *testing.T) {
 		})
 	}
 }
+
+func TestJSONSharedTypedPaths(t *testing.T) {
+	const typ Type = "JSON(max_dynamic_paths=10, SHARED a UInt64, b String, SHARED `c.d` Array(String), SKIP ignored)"
+	col, err := (&JSON{}).parse(typ, &ServerContext{})
+	require.NoError(t, err)
+	require.Equal(t, typ, col.Type())
+	require.Equal(t, []string{"a", "b", "c.d"}, col.typedPaths)
+	require.Equal(t, []string{"ignored"}, col.skipPaths)
+	require.Equal(t, Type("Array(String)"), col.typedColumns[2].Type())
+
+	// SHARED only affects storage in MergeTree parts, not Native serialization.
+	plain, err := (&JSON{}).parse("JSON(max_dynamic_paths=10, a UInt64, b String, `c.d` Array(String), SKIP ignored)", &ServerContext{})
+	require.NoError(t, err)
+	row := chcol.NewJSON()
+	row.SetValueAtPath("a", uint64(7))
+	row.SetValueAtPath("b", "x")
+	row.SetValueAtPath("c.d", []string{"y"})
+	encode := func(c *JSON) []byte {
+		t.Helper()
+		var buf proto.Buffer
+		require.NoError(t, c.AppendRow(row))
+		require.NoError(t, c.WriteStatePrefix(&buf))
+		c.Encode(&buf)
+		return buf.Buf
+	}
+	require.Equal(t, encode(plain), encode(col))
+
+	for _, name := range []Type{"JSON(`SHARED` UInt64)", "JSON(SHARED UInt64)", "JSON(SHARED Decimal(10, 2))"} {
+		literal, err := (&JSON{}).parse(name, &ServerContext{})
+		require.NoError(t, err)
+		require.Equal(t, []string{"SHARED"}, literal.typedPaths)
+	}
+}
+
+func TestJSONSharedQuotedPath(t *testing.T) {
+	for _, path := range []string{"value(x)", "cost (USD)", "start("} {
+		t.Run(path, func(t *testing.T) {
+			typ := Type("JSON(SHARED `" + path + "` Decimal(10, 2), b String)")
+			col, err := (&JSON{}).parse(typ, &ServerContext{})
+			require.NoError(t, err)
+			require.Equal(t, []string{path, "b"}, col.typedPaths)
+			require.Equal(t, Type("Decimal(10, 2)"), col.typedColumns[0].Type())
+		})
+	}
+}
