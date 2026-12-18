@@ -207,6 +207,10 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 	if err != nil {
 		return nil, err
 	}
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	rt = &redirectRejectingRoundTripper{base: rt}
 
 	conn := httpConnect{
 		id:          num,
@@ -238,6 +242,33 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 	conn.revision = conn.handshake.Revision
 
 	return &conn, nil
+}
+
+// redirectRejectingRoundTripper returns an error for redirect responses before
+// net/http parses Location; this deliberate deviation from the RoundTripper
+// contract is safe on this private client.
+type redirectRejectingRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (rt *redirectRejectingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if isHTTPRedirect(resp) {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Err: ErrHTTPRedirectNotAllowed}
+	}
+	return resp, nil
+}
+
+func (rt *redirectRejectingRoundTripper) CloseIdleConnections() {
+	if closer, ok := rt.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 func rejectHTTPRedirect(*http.Request, []*http.Request) error {
@@ -859,15 +890,15 @@ func (h *httpConnect) executeRequest(req *http.Request) (*http.Response, error) 
 		if !isHTTPConnEstablishError(err) {
 			h.wroteBytes.Store(true)
 		}
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && errors.Is(httpErr, ErrHTTPRedirectNotAllowed) {
+			return nil, httpErr
+		}
 		return nil, err
 	}
 	h.wroteBytes.Store(true)
 
 	if resp.StatusCode != http.StatusOK {
-		if isHTTPRedirect(resp) {
-			_ = resp.Body.Close()
-			return nil, &HTTPError{StatusCode: resp.StatusCode, Err: ErrHTTPRedirectNotAllowed}
-		}
 		defer discardAndClose(resp.Body)
 		msgBytes, err := h.readRawResponse(resp)
 		if err != nil {

@@ -352,6 +352,7 @@ func TestHTTPRedirectRejectedAfterConnect(t *testing.T) {
 
 		err = conn.Exec(context.Background(), "SELECT 1")
 		require.ErrorIs(t, err, ErrHTTPRedirectNotAllowed)
+		require.NotContains(t, err.Error(), addr)
 		require.Zero(t, targetHits.Load())
 	})
 
@@ -618,4 +619,143 @@ func TestHTTPRedirectStalledBodyReturnsPromptly(t *testing.T) {
 	}
 
 	unblock()
+}
+
+func TestHTTPRedirectMalformedLocationRejected(t *testing.T) {
+	const locationMarker = "redirect_param_79"
+	cases := []struct {
+		name     string
+		status   int
+		location string
+	}{
+		{
+			name:     "invalid_escape_302",
+			status:   http.StatusFound,
+			location: "http://target.invalid/%zz?ref=" + locationMarker,
+		},
+		{
+			name:     "invalid_ipv6_307",
+			status:   http.StatusTemporaryRedirect,
+			location: "http://[::1/%zz?ref=" + locationMarker,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var originHits atomic.Int64
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				originHits.Add(1)
+				_, _ = io.Copy(io.Discard, r.Body)
+				w.Header().Set("Location", tc.location)
+				w.WriteHeader(tc.status)
+			}))
+			t.Cleanup(origin.Close)
+
+			addr := origin.Listener.Addr().String()
+
+			checkErr := func(t *testing.T, err error) {
+				t.Helper()
+				require.ErrorIs(t, err, ErrHTTPRedirectNotAllowed)
+				var httpErr *HTTPError
+				require.ErrorAs(t, err, &httpErr)
+				require.Equal(t, tc.status, httpErr.StatusCode)
+				require.NotContains(t, err.Error(), addr)
+				require.NotContains(t, err.Error(), locationMarker)
+				require.NotContains(t, err.Error(), "%zz")
+			}
+
+			t.Run("native_open", func(t *testing.T) {
+				before := originHits.Load()
+				conn, err := Open(&Options{
+					Addr:        []string{addr},
+					Protocol:    HTTP,
+					DialTimeout: 5 * time.Second,
+				})
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = conn.Close() })
+
+				checkErr(t, conn.Ping(context.Background()))
+				require.Equal(t, before+1, originHits.Load())
+			})
+
+			t.Run("std_open_db", func(t *testing.T) {
+				before := originHits.Load()
+				db := OpenDB(&Options{
+					Addr:        []string{addr},
+					Protocol:    HTTP,
+					DialTimeout: 5 * time.Second,
+				})
+				t.Cleanup(func() { _ = db.Close() })
+
+				checkErr(t, db.PingContext(context.Background()))
+				require.Equal(t, before+1, originHits.Load())
+			})
+
+			t.Run("std_sql_open", func(t *testing.T) {
+				before := originHits.Load()
+				db, err := sql.Open("clickhouse", fmt.Sprintf("http://%s", addr))
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = db.Close() })
+
+				checkErr(t, db.PingContext(context.Background()))
+				require.Equal(t, before+1, originHits.Load())
+			})
+
+			require.Equal(t, int64(3), originHits.Load())
+		})
+	}
+}
+
+func TestHTTPRedirectCustomTransportEdgeCases(t *testing.T) {
+	t.Run("nil_response_body", func(t *testing.T) {
+		conn, err := Open(&Options{
+			Addr:        []string{"127.0.0.1:1"},
+			Protocol:    HTTP,
+			DialTimeout: 5 * time.Second,
+			TransportFunc: func(*http.Transport) (http.RoundTripper, error) {
+				return roundTripFunc(func(*http.Request) (*http.Response, error) {
+					return &http.Response{
+						StatusCode: http.StatusFound,
+						Header:     http.Header{"Location": []string{"http://target.invalid/next"}},
+						Body:       nil,
+					}, nil
+				}), nil
+			},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+
+		err = conn.Ping(context.Background())
+		require.ErrorIs(t, err, ErrHTTPRedirectNotAllowed)
+		var httpErr *HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		require.Equal(t, http.StatusFound, httpErr.StatusCode)
+	})
+
+	t.Run("nil_transport_func", func(t *testing.T) {
+		target, targetHits := newRedirectTarget(t)
+		origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			http.Redirect(w, r, target.URL, http.StatusFound)
+		}))
+		t.Cleanup(origin.Close)
+
+		conn, err := Open(&Options{
+			Addr:        []string{origin.Listener.Addr().String()},
+			Protocol:    HTTP,
+			DialTimeout: 5 * time.Second,
+			TransportFunc: func(*http.Transport) (http.RoundTripper, error) {
+				return nil, nil
+			},
+		})
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+
+		err = conn.Ping(context.Background())
+		require.ErrorIs(t, err, ErrHTTPRedirectNotAllowed)
+		var httpErr *HTTPError
+		require.ErrorAs(t, err, &httpErr)
+		require.Equal(t, http.StatusFound, httpErr.StatusCode)
+		require.Zero(t, targetHits.Load())
+	})
 }

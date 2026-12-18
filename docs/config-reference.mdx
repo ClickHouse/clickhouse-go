@@ -249,7 +249,7 @@ TransportFunc: func(t *http.Transport) (http.RoundTripper, error) {
 <Note>
 **HTTP redirects are rejected**
 
-The client does not follow HTTP redirects in the ClickHouse API or in `database/sql`. Followable redirect responses (`301`, `302`, `303`, `307`, and `308` with a valid `Location` header) fail with `clickhouse.ErrHTTPRedirectNotAllowed`.
+The client does not follow HTTP redirects in the ClickHouse API or in `database/sql`. Followable redirect responses (`301`, `302`, `303`, `307`, and `308` with a `Location` header) fail with `clickhouse.ErrHTTPRedirectNotAllowed`.
 
 Configure the final endpoint directly. In a DSN, the URL path selects the database, so use `http_path` for the HTTP path and add `secure=true` for `https://`. In `Options`, set `Addr`, `TLS`, and `HttpUrlPath`.
 </Note>
