@@ -6,6 +6,10 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 )
 
+// SSLNoVerifyVersion connects with InsecureSkipVerify. Use it only for local
+// tests: it turns off the check of the server certificate, so the client
+// accepts any certificate. For a server certificate that a private CA signed,
+// see SSLVersion in ssl.go.
 func SSLNoVerifyVersion() error {
 	env, err := GetNativeTestEnvironment()
 	if err != nil {
