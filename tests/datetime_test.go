@@ -366,8 +366,9 @@ func TestDateTimeTZ(t *testing.T) {
 		})
 		require.NoError(t, err)
 		ctx := context.Background()
-		const ddl = `
-		CREATE TABLE datetime_tz (
+		table := fmt.Sprintf("datetime_tz_%s", protocol)
+		ddl := fmt.Sprintf(`
+		CREATE TABLE %s (
 			Col7 DateTime,
 		    Col8 DateTime('UTC'),
 		    Col9 DateTime('Asia/Shanghai'),
@@ -375,10 +376,13 @@ func TestDateTimeTZ(t *testing.T) {
 		    Col11 DateTime('UTC'),
 		    Col12 DateTime('Asia/Shanghai')
 		) Engine MergeTree() ORDER BY tuple()
-		`
-		conn.Exec(ctx, "DROP TABLE datetime_tz")
+		`, table)
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		t.Cleanup(func() {
+			require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		})
 		require.NoError(t, conn.Exec(ctx, ddl))
-		batch, err := conn.PrepareBatch(ctx, "INSERT INTO datetime_tz")
+		batch, err := conn.PrepareBatch(ctx, fmt.Sprintf("INSERT INTO %s", table))
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(
 			"2022-07-20 17:42:48",
@@ -393,7 +397,7 @@ func TestDateTimeTZ(t *testing.T) {
 		var (
 			col7, col8, col9, col10, col11, col12 time.Time
 		)
-		require.NoError(t, conn.QueryRow(ctx, "SELECT * FROM datetime_tz").Scan(
+		require.NoError(t, conn.QueryRow(ctx, fmt.Sprintf("SELECT * FROM %s", table)).Scan(
 			&col7,
 			&col8,
 			&col9,
@@ -443,19 +447,23 @@ func TestCustomDateTime(t *testing.T) {
 		})
 		require.NoError(t, err)
 		ctx := context.Background()
-		const ddl = `
-		CREATE TABLE datetime_custom (
+		table := fmt.Sprintf("datetime_custom_%s", protocol)
+		ddl := fmt.Sprintf(`
+		CREATE TABLE %s (
 			Col1 DateTime
 	) Engine MergeTree() ORDER BY tuple()
-	`
-		conn.Exec(ctx, "DROP TABLE datetime_custom")
+	`, table)
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		t.Cleanup(func() {
+			require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		})
 		require.NoError(t, conn.Exec(ctx, ddl))
-		batch, err := conn.PrepareBatch(ctx, "INSERT INTO datetime_custom")
+		batch, err := conn.PrepareBatch(ctx, fmt.Sprintf("INSERT INTO %s", table))
 		require.NoError(t, err)
 		now := time.Now().UTC().Truncate(time.Second)
 		require.NoError(t, batch.Append(now))
 		require.NoError(t, batch.Send())
-		row := conn.QueryRow(ctx, "SELECT * FROM datetime_custom")
+		row := conn.QueryRow(ctx, fmt.Sprintf("SELECT * FROM %s", table))
 		var col1 CustomDateTime
 		require.NoError(t, row.Scan(&col1))
 		require.Equal(t, now, time.Time(col1))

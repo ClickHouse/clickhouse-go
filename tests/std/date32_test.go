@@ -118,22 +118,27 @@ func TestDate32WithUserLocation(t *testing.T) {
 			conn, err := GetStdDSNConnection(protocol, useSSL, nil)
 			require.NoError(t, err)
 
-			_, err = conn.ExecContext(ctx, "DROP TABLE IF EXISTS date_with_user_location")
+			table := fmt.Sprintf("date32_with_user_location_%s", protocol)
+			_, err = conn.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table))
 			require.NoError(t, err)
-			_, err = conn.ExecContext(ctx, `
-		CREATE TABLE date_with_user_location (
+			t.Cleanup(func() {
+				_, err := conn.ExecContext(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table))
+				require.NoError(t, err)
+			})
+			_, err = conn.ExecContext(ctx, fmt.Sprintf(`
+		CREATE TABLE %s (
 			Col1 Date32
 	) Engine MergeTree() ORDER BY tuple()
-	`)
+	`, table))
 			require.NoError(t, err)
-			_, err = conn.ExecContext(ctx, "INSERT INTO date_with_user_location SELECT toDate32(toStartOfMonth(toDate('2022-07-12')))")
+			_, err = conn.ExecContext(ctx, fmt.Sprintf("INSERT INTO %s SELECT toDate32(toStartOfMonth(toDate('2022-07-12')))", table))
 			require.NoError(t, err)
 
 			userLocation, _ := time.LoadLocation("Pacific/Pago_Pago")
 			queryCtx := clickhouse.Context(ctx, clickhouse.WithUserLocation(userLocation))
 
 			var col1 time.Time
-			row := conn.QueryRowContext(queryCtx, "SELECT * FROM date_with_user_location")
+			row := conn.QueryRowContext(queryCtx, fmt.Sprintf("SELECT * FROM %s", table))
 			require.NoError(t, row.Err())
 			require.NoError(t, row.Scan(&col1))
 

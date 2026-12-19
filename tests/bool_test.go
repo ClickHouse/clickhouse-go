@@ -320,18 +320,22 @@ func TestCustomBool(t *testing.T) {
 		})
 		require.NoError(t, err)
 		ctx := context.Background()
-		const ddl = `
-		CREATE TABLE bool_custom (
+		table := fmt.Sprintf("bool_custom_%s", protocol)
+		ddl := fmt.Sprintf(`
+		CREATE TABLE %s (
 			  Col1 Bool
 		) Engine MergeTree() ORDER BY tuple()
-		`
-		conn.Exec(ctx, "DROP TABLE bool_custom")
+		`, table)
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		t.Cleanup(func() {
+			require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		})
 		require.NoError(t, conn.Exec(ctx, ddl))
-		batch, err := conn.PrepareBatch(ctx, "INSERT INTO bool_custom")
+		batch, err := conn.PrepareBatch(ctx, fmt.Sprintf("INSERT INTO %s", table))
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(true))
 		require.NoError(t, batch.Send())
-		row := conn.QueryRow(ctx, "SELECT * FROM bool_custom")
+		row := conn.QueryRow(ctx, fmt.Sprintf("SELECT * FROM %s", table))
 		var col1 CustomBool
 		require.NoError(t, row.Scan(&col1))
 		require.Equal(t, true, bool(col1))

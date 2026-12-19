@@ -129,11 +129,15 @@ func TestDate32Extremes(t *testing.T) {
 		dateMin := time.Date(1900, 1, 1, 0, 0, 0, 0, time.UTC)
 		dateMax := time.Date(2299, 12, 31, 0, 0, 0, 0, time.UTC)
 
-		const ddl = `CREATE TABLE test_date32_extremes (min Date32, max Date32) Engine MergeTree() ORDER BY tuple()`
-		conn.Exec(ctx, "DROP TABLE IF EXISTS test_date32_extremes")
+		table := fmt.Sprintf("test_date32_extremes_%s", protocol)
+		ddl := fmt.Sprintf(`CREATE TABLE %s (min Date32, max Date32) Engine MergeTree() ORDER BY tuple()`, table)
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		t.Cleanup(func() {
+			require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		})
 		require.NoError(t, conn.Exec(ctx, ddl))
 
-		batch, err := conn.PrepareBatch(ctx, "INSERT INTO test_date32_extremes")
+		batch, err := conn.PrepareBatch(ctx, fmt.Sprintf("INSERT INTO %s", table))
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(dateMin, dateMax))
 		require.NoError(t, batch.Send())
@@ -143,7 +147,7 @@ func TestDate32Extremes(t *testing.T) {
 			actualMax time.Time
 		)
 
-		require.NoError(t, conn.QueryRow(ctx, "SELECT * FROM test_date32_extremes").Scan(&actualMin, &actualMax))
+		require.NoError(t, conn.QueryRow(ctx, fmt.Sprintf("SELECT * FROM %s", table)).Scan(&actualMin, &actualMax))
 		assert.Equal(t, dateMin, actualMin)
 		assert.Equal(t, dateMax, actualMax)
 	})
@@ -340,15 +344,19 @@ func TestDate32TZ(t *testing.T) {
 		})
 		require.NoError(t, err)
 		ctx := context.Background()
-		const ddl = `
-		CREATE TABLE date32_tz (
+		table := fmt.Sprintf("date32_tz_%s", protocol)
+		ddl := fmt.Sprintf(`
+		CREATE TABLE %s (
 		    Col15 Date32,
 		    Col16 Date32
 		) Engine MergeTree() ORDER BY tuple()
-		`
-		conn.Exec(ctx, "DROP TABLE date32_tz")
+		`, table)
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		t.Cleanup(func() {
+			require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		})
 		require.NoError(t, conn.Exec(ctx, ddl))
-		batch, err := conn.PrepareBatch(ctx, "INSERT INTO date32_tz")
+		batch, err := conn.PrepareBatch(ctx, fmt.Sprintf("INSERT INTO %s", table))
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(
 			"2022-07-20",
@@ -360,7 +368,7 @@ func TestDate32TZ(t *testing.T) {
 		var (
 			col15, col16 time.Time
 		)
-		require.NoError(t, conn.QueryRow(ctx, "SELECT * FROM date32_tz").Scan(
+		require.NoError(t, conn.QueryRow(ctx, fmt.Sprintf("SELECT * FROM %s", table)).Scan(
 			&col15,
 			&col16,
 		))
@@ -381,20 +389,24 @@ func TestCustomDateTime32(t *testing.T) {
 		})
 		require.NoError(t, err)
 		ctx := context.Background()
-		const ddl = `
-		CREATE TABLE date32_custom (
+		table := fmt.Sprintf("date32_custom_%s", protocol)
+		ddl := fmt.Sprintf(`
+		CREATE TABLE %s (
 			Col1 DateTime
 	) Engine MergeTree() ORDER BY tuple()
-	`
-		conn.Exec(ctx, "DROP TABLE date32_custom")
+	`, table)
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		t.Cleanup(func() {
+			require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		})
 		require.NoError(t, conn.Exec(ctx, ddl))
-		batch, err := conn.PrepareBatch(ctx, "INSERT INTO date32_custom")
+		batch, err := conn.PrepareBatch(ctx, fmt.Sprintf("INSERT INTO %s", table))
 		require.NoError(t, err)
 		now := time.Now().UTC().Truncate(time.Hour)
 		require.NoError(t, batch.Append(now))
 		require.Equal(t, 1, batch.Rows())
 		require.NoError(t, batch.Send())
-		row := conn.QueryRow(ctx, "SELECT * FROM date32_custom")
+		row := conn.QueryRow(ctx, fmt.Sprintf("SELECT * FROM %s", table))
 		var col1 CustomDateTime
 		require.NoError(t, row.Scan(&col1))
 		require.Equal(t, now, time.Time(col1))
@@ -411,19 +423,23 @@ func TestDate32WithUserLocation(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 
-		require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS date_with_user_location"))
-		require.NoError(t, conn.Exec(ctx, `
-		CREATE TABLE date_with_user_location (
+		table := fmt.Sprintf("date32_with_user_location_%s", protocol)
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		t.Cleanup(func() {
+			require.NoError(t, conn.Exec(ctx, fmt.Sprintf("DROP TABLE IF EXISTS %s", table)))
+		})
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf(`
+		CREATE TABLE %s (
 			Col1 Date32
 	) Engine MergeTree() ORDER BY tuple()
-	`))
-		require.NoError(t, conn.Exec(ctx, "INSERT INTO date_with_user_location SELECT toDate32(toStartOfMonth(toDate('2022-07-12')))"))
+	`, table)))
+		require.NoError(t, conn.Exec(ctx, fmt.Sprintf("INSERT INTO %s SELECT toDate32(toStartOfMonth(toDate('2022-07-12')))", table)))
 
 		userLocation, _ := time.LoadLocation("Pacific/Pago_Pago")
 		queryCtx := clickhouse.Context(ctx, clickhouse.WithUserLocation(userLocation))
 
 		var col1 time.Time
-		row := conn.QueryRow(queryCtx, "SELECT * FROM date_with_user_location")
+		row := conn.QueryRow(queryCtx, fmt.Sprintf("SELECT * FROM %s", table))
 		require.NoError(t, row.Err())
 		require.NoError(t, row.Scan(&col1))
 
