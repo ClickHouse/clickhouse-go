@@ -261,6 +261,24 @@ func TestBindPositional(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestBindPositionalMissingArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		query     string
+		args      []any
+		wantError string
+	}{
+		{"one_missing", "SELECT ?, ?", []any{1}, "last 1 positions"},
+		{"two_missing", "SELECT ?, ?, ?", []any{1}, "last 2 positions"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := bind(time.UTC, tc.query, tc.args...)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantError)
+		})
+	}
+}
+
 func TestBindNumericQuotedContexts(t *testing.T) {
 	assets := []struct {
 		query    string
