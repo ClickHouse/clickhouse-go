@@ -28,33 +28,22 @@ func TestDecimalOverflow(t *testing.T) {
 			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 				t.Skip("unsupported clickhouse version")
 			}
+			table := "test_issue_1849_decimal128_native_" + protocol.String()
 			runDecimal128Overflow(t, func(value decimal.Decimal) error {
-				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO test_issue_1849_decimal128")
+				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO "+table)
 				if err != nil {
 					return err
 				}
 				defer batch.Abort()
 				return batch.Append(value)
-			}, func() error {
-				ctx := context.Background()
-				if err := conn.Exec(ctx, "DROP TABLE IF EXISTS test_issue_1849_decimal128"); err != nil {
-					return err
-				}
-				return conn.Exec(ctx, "CREATE TABLE test_issue_1849_decimal128 (value Decimal(38, 0)) Engine MergeTree() ORDER BY tuple()")
-			})
+			}, func() error { return recreateNativeDecimalTable(t, conn, table, "Decimal(38, 0)") })
 		})
 		t.Run("std/"+protocol.String(), func(t *testing.T) {
 			db := issue1849OpenDB(t, protocol)
-			defer db.Close()
+			table := "test_issue_1849_decimal128_std_" + protocol.String()
 			runDecimal128Overflow(t, func(value decimal.Decimal) error {
-				return issue1849InsertDecimal(db, "test_issue_1849_decimal128", value)
-			}, func() error {
-				if _, err := db.Exec("DROP TABLE IF EXISTS test_issue_1849_decimal128"); err != nil {
-					return err
-				}
-				_, err := db.Exec("CREATE TABLE test_issue_1849_decimal128 (value Decimal(38, 0)) Engine MergeTree() ORDER BY tuple()")
-				return err
-			})
+				return issue1849InsertDecimal(db, table, value)
+			}, func() error { return recreateStdDecimalTable(t, db, table, "Decimal(38, 0)") })
 		})
 	}
 
@@ -84,32 +73,41 @@ func TestDecimalSilentDataCorruption(t *testing.T) {
 			conn, err := clickhouse_tests.GetConnection(testSet, t, protocol, nil, nil, nil)
 			require.NoError(t, err)
 			t.Cleanup(func() { conn.Close() })
+			suffix := "_native_" + protocol.String()
 			runDecimalWidthOverflow(t, "Decimal32", func(value decimal.Decimal) error {
-				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO test_issue_1849_decimal32")
+				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO test_issue_1849_decimal32"+suffix)
 				if err != nil {
 					return err
 				}
 				defer batch.Abort()
 				return batch.Append(value)
-			}, func() error { return recreateNativeDecimalTable(conn, "test_issue_1849_decimal32", "Decimal(9, 0)") }, 31)
+			}, func() error {
+				return recreateNativeDecimalTable(t, conn, "test_issue_1849_decimal32"+suffix, "Decimal(9, 0)")
+			}, 31)
 			runDecimalWidthOverflow(t, "Decimal64", func(value decimal.Decimal) error {
-				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO test_issue_1849_decimal64")
+				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO test_issue_1849_decimal64"+suffix)
 				if err != nil {
 					return err
 				}
 				defer batch.Abort()
 				return batch.Append(value)
-			}, func() error { return recreateNativeDecimalTable(conn, "test_issue_1849_decimal64", "Decimal(18, 0)") }, 63)
+			}, func() error {
+				return recreateNativeDecimalTable(t, conn, "test_issue_1849_decimal64"+suffix, "Decimal(18, 0)")
+			}, 63)
 		})
 		t.Run("std/"+protocol.String(), func(t *testing.T) {
 			db := issue1849OpenDB(t, protocol)
-			defer db.Close()
+			suffix := "_std_" + protocol.String()
 			runDecimalWidthOverflow(t, "Decimal32", func(value decimal.Decimal) error {
-				return issue1849InsertDecimal(db, "test_issue_1849_decimal32", value)
-			}, func() error { return recreateStdDecimalTable(db, "test_issue_1849_decimal32", "Decimal(9, 0)") }, 31)
+				return issue1849InsertDecimal(db, "test_issue_1849_decimal32"+suffix, value)
+			}, func() error {
+				return recreateStdDecimalTable(t, db, "test_issue_1849_decimal32"+suffix, "Decimal(9, 0)")
+			}, 31)
 			runDecimalWidthOverflow(t, "Decimal64", func(value decimal.Decimal) error {
-				return issue1849InsertDecimal(db, "test_issue_1849_decimal64", value)
-			}, func() error { return recreateStdDecimalTable(db, "test_issue_1849_decimal64", "Decimal(18, 0)") }, 63)
+				return issue1849InsertDecimal(db, "test_issue_1849_decimal64"+suffix, value)
+			}, func() error {
+				return recreateStdDecimalTable(t, db, "test_issue_1849_decimal64"+suffix, "Decimal(18, 0)")
+			}, 63)
 		})
 	}
 }
@@ -135,24 +133,23 @@ func TestBigIntOverflow(t *testing.T) {
 			conn, err := clickhouse_tests.GetConnection(testSet, t, protocol, nil, nil, nil)
 			require.NoError(t, err)
 			t.Cleanup(func() { conn.Close() })
-			runBigIntCases(t, func(table string, value *big.Int) error {
+			runBigIntCases(t, "_native_"+protocol.String(), func(table string, value *big.Int) error {
 				batch, err := conn.PrepareBatch(context.Background(), "INSERT INTO "+table)
 				if err != nil {
 					return err
 				}
 				defer batch.Abort()
 				return batch.Append(value)
-			}, func(table, typ string) error { return recreateNativeDecimalTable(conn, table, typ) })
+			}, func(t *testing.T, table, typ string) error { return recreateNativeDecimalTable(t, conn, table, typ) })
 		})
 		t.Run("std/"+protocol.String(), func(t *testing.T) {
 			db := issue1849OpenDB(t, protocol)
-			defer db.Close()
-			runBigIntCases(t, func(table string, value *big.Int) error { return issue1849InsertBigInt(db, table, value) }, func(table, typ string) error { return recreateStdDecimalTable(db, table, typ) })
+			runBigIntCases(t, "_std_"+protocol.String(), func(table string, value *big.Int) error { return issue1849InsertBigInt(db, table, value) }, func(t *testing.T, table, typ string) error { return recreateStdDecimalTable(t, db, table, typ) })
 		})
 	}
 }
 
-func runBigIntCases(t *testing.T, appendValue func(string, *big.Int) error, createTable func(string, string) error) {
+func runBigIntCases(t *testing.T, suffix string, appendValue func(string, *big.Int) error, createTable func(*testing.T, string, string) error) {
 	t.Helper()
 	for _, tc := range []struct {
 		table, typ string
@@ -165,37 +162,45 @@ func runBigIntCases(t *testing.T, appendValue func(string, *big.Int) error, crea
 		{"test_issue_1849_uint256", "UInt256", 256, false},
 	} {
 		t.Run(tc.typ, func(t *testing.T) {
-			require.NoError(t, createTable(tc.table, tc.typ))
+			table := tc.table + suffix
+			require.NoError(t, createTable(t, table, tc.typ))
 			limit := new(big.Int).Lsh(big.NewInt(1), tc.bits)
 			if tc.signed {
 				max := new(big.Int).Sub(new(big.Int).Rsh(new(big.Int).Set(limit), 1), big.NewInt(1))
 				min := new(big.Int).Neg(new(big.Int).Rsh(new(big.Int).Set(limit), 1))
-				assert.NoError(t, appendValue(tc.table, max))
-				assert.NoError(t, appendValue(tc.table, min))
-				assert.ErrorContains(t, appendValue(tc.table, new(big.Int).Add(max, big.NewInt(1))), "overflows "+tc.typ)
-				assert.ErrorContains(t, appendValue(tc.table, new(big.Int).Sub(min, big.NewInt(1))), "overflows "+tc.typ)
+				assert.NoError(t, appendValue(table, max))
+				assert.NoError(t, appendValue(table, min))
+				assert.ErrorContains(t, appendValue(table, new(big.Int).Add(max, big.NewInt(1))), "overflows "+tc.typ)
+				assert.ErrorContains(t, appendValue(table, new(big.Int).Sub(min, big.NewInt(1))), "overflows "+tc.typ)
 				return
 			}
 			max := new(big.Int).Sub(new(big.Int).Set(limit), big.NewInt(1))
-			assert.NoError(t, appendValue(tc.table, max))
-			assert.ErrorContains(t, appendValue(tc.table, limit), "overflows "+tc.typ)
-			assert.ErrorContains(t, appendValue(tc.table, big.NewInt(-1)), "negative value -1")
+			assert.NoError(t, appendValue(table, max))
+			assert.ErrorContains(t, appendValue(table, limit), "overflows "+tc.typ)
+			assert.ErrorContains(t, appendValue(table, big.NewInt(-1)), "negative value -1")
 		})
 	}
 }
 
-func recreateNativeDecimalTable(conn clickhouse.Conn, table, typ string) error {
+func recreateNativeDecimalTable(t *testing.T, conn clickhouse.Conn, table, typ string) error {
 	ctx := context.Background()
 	if err := conn.Exec(ctx, "DROP TABLE IF EXISTS "+table); err != nil {
 		return err
 	}
+	t.Cleanup(func() {
+		require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS "+table))
+	})
 	return conn.Exec(ctx, "CREATE TABLE "+table+" (value "+typ+") Engine MergeTree() ORDER BY tuple()")
 }
 
-func recreateStdDecimalTable(db *sql.DB, table, typ string) error {
+func recreateStdDecimalTable(t *testing.T, db *sql.DB, table, typ string) error {
 	if _, err := db.Exec("DROP TABLE IF EXISTS " + table); err != nil {
 		return err
 	}
+	t.Cleanup(func() {
+		_, err := db.Exec("DROP TABLE IF EXISTS " + table)
+		require.NoError(t, err)
+	})
 	_, err := db.Exec("CREATE TABLE " + table + " (value " + typ + ") Engine MergeTree() ORDER BY tuple()")
 	return err
 }
