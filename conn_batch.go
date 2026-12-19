@@ -61,15 +61,16 @@ func (c *connect) prepareBatch(ctx context.Context, release nativeTransportRelea
 	}
 
 	b := &batch{
-		ctx:          ctx,
-		query:        query,
-		conn:         c,
-		block:        block,
-		released:     false,
-		connRelease:  connRelease,
-		connAcquire:  connAcquire,
-		onProcess:    onProcess,
-		closeOnFlush: opts.CloseOnFlush,
+		ctx:               ctx,
+		query:             query,
+		conn:              c,
+		block:             block,
+		released:          false,
+		connRelease:       connRelease,
+		connAcquire:       connAcquire,
+		onProcess:         onProcess,
+		closeOnFlush:      opts.CloseOnFlush,
+		flushIntervalRows: opts.FlushIntervalRows,
 	}
 
 	if opts.ReleaseConnection {
@@ -80,17 +81,18 @@ func (c *connect) prepareBatch(ctx context.Context, release nativeTransportRelea
 }
 
 type batch struct {
-	err          error
-	ctx          context.Context
-	query        string
-	conn         *connect
-	sent         bool // sent signalize that batch is send to ClickHouse.
-	released     bool // released signalize that conn was returned to pool and can't be used.
-	closeOnFlush bool // closeOnFlush signalize that batch should close query and release conn when use Flush
-	block        *proto.Block
-	connRelease  func(*connect, error)
-	connAcquire  func(context.Context) (*connect, error)
-	onProcess    *onProcess
+	err               error
+	ctx               context.Context
+	query             string
+	conn              *connect
+	sent              bool // sent signalize that batch is send to ClickHouse.
+	released          bool // released signalize that conn was returned to pool and can't be used.
+	closeOnFlush      bool // closeOnFlush signalize that batch should close query and release conn when use Flush
+	flushIntervalRows int
+	block             *proto.Block
+	connRelease       func(*connect, error)
+	connAcquire       func(context.Context) (*connect, error)
+	onProcess         *onProcess
 }
 
 func (b *batch) release(err error) {
@@ -127,6 +129,43 @@ func (b *batch) Append(v ...any) error {
 
 	if err := b.block.Append(v...); err != nil {
 		b.err = fmt.Errorf("%w: %w", ErrBatchInvalid, err)
+		b.release(err)
+		return err
+	}
+	if b.flushIntervalRows > 0 && b.block.Rows() >= b.flushIntervalRows {
+		return b.autoFlush()
+	}
+	return nil
+}
+
+func (b *batch) autoFlush() error {
+	if b.released {
+		if err := b.resetConnection(); err != nil {
+			b.err = err
+			return err
+		}
+	}
+
+	conn := b.conn
+	stopCW := contextWatchdog(b.ctx, func() {
+		if conn != nil {
+			if err := conn.conn.Close(); err != nil {
+				conn.logger.Debug("batch: close connection on context cancel", slog.Any("error", err))
+			}
+		}
+	})
+	defer stopCW()
+	if err := b.Flush(); err != nil {
+		if ctxErr := b.ctx.Err(); ctxErr != nil {
+			b.err = ctxErr
+		} else {
+			b.err = err
+		}
+		b.release(b.err)
+		return b.err
+	}
+	if err := b.ctx.Err(); err != nil {
+		b.err = err
 		b.release(err)
 		return err
 	}
