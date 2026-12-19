@@ -115,7 +115,7 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
-		if strings.HasPrefix(typePart, "SKIP REGEXP") {
+		if strings.HasPrefix(typePart, "SKIP REGEXP ") {
 			pattern := strings.TrimPrefix(typePart, "SKIP REGEXP")
 			pattern = strings.Trim(pattern, " '")
 			c.skipPaths = append(c.skipPaths, pattern)
@@ -124,8 +124,9 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
-		if strings.HasPrefix(typePart, "SKIP") {
-			path := strings.TrimPrefix(typePart, "SKIP")
+		// The keyword is followed by a path; a typed path may be named SKIPPED.
+		if strings.HasPrefix(typePart, "SKIP ") {
+			path := strings.TrimPrefix(typePart, "SKIP ")
 			path = strings.Trim(path, " `")
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
