@@ -238,11 +238,22 @@ func (c *connect) isClosed() bool {
 	return c.closed
 }
 
+// setClosed marks the connection closed and closes its socket. close() returns early
+// once closed is set, so the socket has to be closed here or it stays open until GC.
+// A context watchdog may already have closed the socket, so net.ErrClosed is not logged.
 func (c *connect) setClosed() {
 	c.closeMutex.Lock()
 	defer c.closeMutex.Unlock()
 
+	if c.closed {
+		return
+	}
 	c.closed = true
+	if c.conn != nil {
+		if err := c.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			c.logger.Debug("close socket of broken connection", slog.Any("error", err))
+		}
+	}
 }
 
 func (c *connect) close() error {
