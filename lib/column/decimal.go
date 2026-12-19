@@ -58,8 +58,13 @@ func (col *Decimal) parse(t Type) (_ *Decimal, err error) {
 		col.col = &proto.ColDecimal64{}
 	case col.precision <= 38:
 		col.col = &proto.ColDecimal128{}
-	default:
+	case col.precision <= 76:
 		col.col = &proto.ColDecimal256{}
+	default:
+		// A precision from 77 to 153 (ClickHouse 26.12+) stores 64 bytes per
+		// value. ch-go has no 64-byte Decimal column, so reject the type rather
+		// than read or write it as 32-byte Decimal256 values.
+		return nil, &UnsupportedColumnTypeError{t: t}
 	}
 	return col, nil
 }
