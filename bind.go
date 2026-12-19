@@ -817,6 +817,11 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 			return "NULL", nil
 		}
 		return formatValueAt(tz, scale, v.Elem().Interface(), mode, nested)
+	default:
+		// Only integers and named booleans still need the default text format.
+		if mode == formatParamText && !v.CanInt() && !v.CanUint() && v.Kind() != reflect.Bool {
+			return "", fmt.Errorf("%w: %s", ErrUnsupportedQueryParameter, v.Type())
+		}
 	}
 	return fmt.Sprint(v), nil
 }

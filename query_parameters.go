@@ -17,6 +17,7 @@ var (
 	ErrUnsupportedQueryParameter    = errors.New("unsupported query parameter type")
 
 	hasQueryParamsRe = regexp.MustCompile("{.+:.+}")
+	queryParamTypeRe = regexp.MustCompile(`\{\s*([^\s:{}]+)\s*:\s*(\w+)`)
 )
 
 // namedStringEscaper escapes control characters in a raw Go string sent as a
@@ -110,9 +111,14 @@ func bindQueryOrAppendParameters(paramsProtocolSupport bool, options *QueryOptio
 					options.parameters[p.Name] = v.String()
 					continue
 				}
+				// A byte array or named byte slice is also a valid `Array(UInt8)`.
+				// Only send a list of decimal bytes for an array parameter.
+				if isByteSequence(p.Value) && !isArrayParam(query, p.Name) {
+					return "", fmt.Errorf("parameter %q: %w: %T, use []byte to send text", p.Name, ErrUnsupportedQueryParameter, p.Value)
+				}
 				strVal, err := formatValue(timezone, Seconds, p.Value, formatParamText)
 				if err != nil {
-					return "", err
+					return "", fmt.Errorf("parameter %q: %w", p.Name, err)
 				}
 				options.parameters[p.Name] = strVal
 
@@ -135,6 +141,29 @@ func bindQueryOrAppendParameters(paramsProtocolSupport bool, options *QueryOptio
 	return bind(timezone, query, args...)
 }
 
+func isByteSequence(value any) bool {
+	v := reflect.ValueOf(value)
+	for v.Kind() == reflect.Pointer || v.Kind() == reflect.Interface {
+		v = v.Elem()
+	}
+	return (v.Kind() == reflect.Slice || v.Kind() == reflect.Array) && v.Type().Elem() == reflect.TypeFor[byte]()
+}
+
+func isArrayParam(query, name string) bool {
+	// The same name can occur more than once. Each use must be an array.
+	found := false
+	for _, param := range queryParamTypeRe.FindAllSubmatch(maskedQuery(query), -1) {
+		if string(param[1]) != name {
+			continue
+		}
+		if !strings.EqualFold(string(param[2]), "Array") {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
 // hasQueryParams reports whether query holds a {<name>:<data type>} server-side
 // parameter outside heredoc literals, quoted strings and identifiers, and
 // comments. The server only substitutes parameters in query text, so a
@@ -142,9 +171,10 @@ func bindQueryOrAppendParameters(paramsProtocolSupport bool, options *QueryOptio
 // SELECT $${a:b}$$, ? must still go through bind. It skips the same regions as
 // bind, through bindQuoteState.
 func hasQueryParams(query string) bool {
-	if !hasQueryParamsRe.MatchString(query) {
-		return false
-	}
+	return hasQueryParamsRe.MatchString(query) && hasQueryParamsRe.Match(maskedQuery(query))
+}
+
+func maskedQuery(query string) []byte {
 	// Blank out the protected regions and match again. Newlines are kept so
 	// the match does not span lines it could not span before.
 	masked := []byte(query)
@@ -169,7 +199,7 @@ func hasQueryParams(query string) bool {
 		}
 		i = end
 	}
-	return hasQueryParamsRe.Match(masked)
+	return masked
 }
 
 // isNilParamValue reports whether v is nil itself or a typed nil pointer —
