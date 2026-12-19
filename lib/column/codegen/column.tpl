@@ -21,6 +21,7 @@ import (
 )
 
 func (t Type) Column(name string, sc *ServerContext) (Interface, error) {
+	t = normalizeTypeName(t)
 	switch t {
 {{- range . }}
 	case "{{ .ChType }}":

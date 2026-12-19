@@ -20,6 +20,7 @@ import (
 )
 
 func (t Type) Column(name string, sc *ServerContext) (Interface, error) {
+	t = normalizeTypeName(t)
 	switch t {
 	case "BFloat16":
 		return &BFloat16{name: name}, nil
