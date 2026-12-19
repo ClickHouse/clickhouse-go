@@ -106,8 +106,6 @@ func TestStdDate32(t *testing.T) {
 }
 
 func TestDate32WithUserLocation(t *testing.T) {
-	t.Skip("Date32 decode is broken in this scenario. row.Scan returns '1977-07-01 00:00:00 +0000' instead of '2022-07-01 00:00:00 +0000'. Needs further investigation.")
-
 	ctx := context.Background()
 
 	dsns := map[string]clickhouse.Protocol{"Native": clickhouse.Native, "Http": clickhouse.HTTP}
@@ -129,7 +127,8 @@ func TestDate32WithUserLocation(t *testing.T) {
 			_, err = conn.ExecContext(ctx, "INSERT INTO date_with_user_location SELECT toDate32(toStartOfMonth(toDate('2022-07-12')))")
 			require.NoError(t, err)
 
-			userLocation, _ := time.LoadLocation("Pacific/Pago_Pago")
+			userLocation, err := time.LoadLocation("Pacific/Pago_Pago")
+			require.NoError(t, err)
 			queryCtx := clickhouse.Context(ctx, clickhouse.WithUserLocation(userLocation))
 
 			var col1 time.Time

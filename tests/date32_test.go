@@ -402,8 +402,6 @@ func TestCustomDateTime32(t *testing.T) {
 }
 
 func TestDate32WithUserLocation(t *testing.T) {
-	t.Skip("Date32 decode is broken in this scenario. row.Scan returns '1977-07-01 00:00:00 +0000' instead of '2022-07-01 00:00:00 +0000'. Needs further investigation.")
-
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
@@ -419,7 +417,8 @@ func TestDate32WithUserLocation(t *testing.T) {
 	`))
 		require.NoError(t, conn.Exec(ctx, "INSERT INTO date_with_user_location SELECT toDate32(toStartOfMonth(toDate('2022-07-12')))"))
 
-		userLocation, _ := time.LoadLocation("Pacific/Pago_Pago")
+		userLocation, err := time.LoadLocation("Pacific/Pago_Pago")
+		require.NoError(t, err)
 		queryCtx := clickhouse.Context(ctx, clickhouse.WithUserLocation(userLocation))
 
 		var col1 time.Time
