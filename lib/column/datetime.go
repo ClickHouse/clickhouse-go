@@ -42,7 +42,8 @@ func (col *DateTime) parse(t Type, tz *time.Location) (_ *DateTime, err error) {
 		col.col.Location = tz
 		return col, nil
 	}
-	var name = strings.TrimSuffix(strings.TrimPrefix(string(t), "DateTime('"), "')")
+	typeName := strings.TrimRight(string(t), typeNameWhitespace)
+	name := strings.TrimSuffix(strings.TrimPrefix(typeName, "DateTime('"), "')")
 	timezone, err := timezone.Load(name)
 	if err != nil {
 		return nil, err
