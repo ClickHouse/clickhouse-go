@@ -115,31 +115,39 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 			continue
 		}
 
-		if strings.HasPrefix(typePart, "SKIP REGEXP") {
-			pattern := strings.TrimPrefix(typePart, "SKIP REGEXP")
-			pattern = strings.Trim(pattern, " '")
-			c.skipPaths = append(c.skipPaths, pattern)
-			c.skipPathsIndex[pattern] = len(c.skipPaths) - 1
+		if rest, ok := cutKeyword(typePart, "SKIP", '`'); ok {
+			if pattern, ok := cutKeyword(rest, "REGEXP", '\''); ok {
+				pattern = strings.TrimFunc(pattern, isTypeNameSpace)
+				if strings.HasPrefix(pattern, "'") {
+					var ok bool
+					if pattern, _, ok = readQuoted(pattern, '\''); !ok {
+						return nil, missingQuoteError(t, typePart)
+					}
+				}
+				c.skipPaths = append(c.skipPaths, pattern)
+				c.skipPathsIndex[pattern] = len(c.skipPaths) - 1
 
-			continue
-		}
+				continue
+			}
 
-		if strings.HasPrefix(typePart, "SKIP") {
-			path := strings.TrimPrefix(typePart, "SKIP")
-			path = strings.Trim(path, " `")
+			path, _, ok := readPath(rest)
+			if !ok {
+				return nil, missingQuoteError(t, typePart)
+			}
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
 
 			continue
 		}
 
-		typedPathParts := strings.SplitN(typePart, " ", 2)
-		if len(typedPathParts) != 2 {
+		typedPath, typeName, ok := readPath(typePart)
+		if !ok {
+			return nil, missingQuoteError(t, typePart)
+		}
+		typeName = strings.TrimFunc(typeName, isTypeNameSpace)
+		if typedPath == "" || typeName == "" {
 			continue
 		}
-
-		typedPath := strings.Trim(typedPathParts[0], "`")
-		typeName := strings.TrimSpace(typedPathParts[1])
 
 		c.typedPaths = append(c.typedPaths, typedPath)
 		c.typedPathsIndex[typedPath] = len(c.typedPaths) - 1
@@ -1080,17 +1088,186 @@ func (c *JSON) Decode(reader *proto.Reader, rows int) error {
 	}
 }
 
+// isTypeNameSpace reports whether r is whitespace in a ClickHouse type name: space, tab, line
+// feed, vertical tab, form feed or carriage return, as the server's lexer accepts.
+// See https://clickhouse.com/docs/reference/syntax#spaces.
+func isTypeNameSpace(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\v', '\f', '\r':
+		return true
+	}
+	return false
+}
+
+// cutKeyword reports whether s starts with keyword followed by whitespace or by the quote
+// character that may open the next token directly (as in SKIP`a.b`), and returns the rest
+// of s with leading whitespace removed.
+func cutKeyword(s, keyword string, quote byte) (rest string, ok bool) {
+	rest, ok = strings.CutPrefix(s, keyword)
+	if !ok || rest == "" || (!isTypeNameSpace(rune(rest[0])) && rest[0] != quote) {
+		return "", false
+	}
+	return strings.TrimLeftFunc(rest, isTypeNameSpace), true
+}
+
+// readQuoted reads the quoted text at the start of s, where s[0] is the quote character, and
+// returns its content together with the number of bytes read, quotes included. It decodes the
+// text the way the server does: a doubled quote is one quote character, and a backslash starts
+// an escape sequence (see decodeEscape). ok is false if the closing quote is missing, as the server
+// rejects such text. This includes a \x escape that reads the closing quote as a hex digit.
+func readQuoted(s string, quote byte) (value string, n int, ok bool) {
+	var b strings.Builder
+	i := 1
+	for i < len(s) {
+		switch {
+		case s[i] == '\\' && i+1 < len(s):
+			i += decodeEscape(&b, s[i+1:])
+		case s[i] == quote && i+1 < len(s) && s[i+1] == quote:
+			b.WriteByte(quote)
+			i += 2
+		case s[i] == quote:
+			return b.String(), i + 1, true
+		default:
+			b.WriteByte(s[i])
+			i++
+		}
+	}
+	return b.String(), len(s), false
+}
+
+// decodeEscape writes the character of the escape sequence that starts after a backslash, where
+// s is the text after the backslash, and returns the number of bytes read, backslash included.
+// It follows the server's rules (parseComplexEscapeSequence):
+//   - \xHH is the byte with the two hex digits HH. The server always reads two characters and
+//     counts a character that is not a hex digit as -1, so this does the same.
+//   - \N is removed: the server reads it as an empty string.
+//   - \a \b \e \f \n \r \t \v \0 are control characters; any other character stands for itself.
+//   - For convenience in LIKE and regular expressions, the backslash is kept unless the character
+//     is \ ' " ` / = or a control character below 0x20. So \q stays \q, \= gives =, and the
+//     pattern 'x\\.y' gives x\.y.
+func decodeEscape(b *strings.Builder, s string) int {
+	if s[0] == 'x' {
+		if len(s) < 3 {
+			return len(s) + 1 // the server reads past the end of the text
+		}
+		b.WriteByte(byte(hexValue(s[1])*16 + hexValue(s[2])))
+		return 4
+	}
+	if s[0] == 'N' {
+		return 2
+	}
+
+	c := s[0]
+	switch c {
+	case 'a':
+		c = '\a'
+	case 'b':
+		c = '\b'
+	case 'e':
+		c = 0x1b
+	case 'f':
+		c = '\f'
+	case 'n':
+		c = '\n'
+	case 'r':
+		c = '\r'
+	case 't':
+		c = '\t'
+	case 'v':
+		c = '\v'
+	case '0':
+		c = 0
+	}
+
+	switch {
+	case c == '\\', c == '\'', c == '"', c == '`', c == '/', c == '=', c < 0x20:
+	default:
+		b.WriteByte('\\')
+	}
+	b.WriteByte(c)
+	return 2
+}
+
+// hexValue returns the value of the hexadecimal digit c, or -1 if c is not a hex digit.
+func hexValue(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	}
+	return -1
+}
+
+// readPath reads the JSON path at the start of s and returns it together with the rest of s.
+// A path is one or more segments joined by dots. A segment is a run of characters without
+// whitespace, dots or backticks, or a backtick-quoted identifier that can contain any of them.
+// The server reads a.`b c`, `a.b c` and `a`.`b c` as the same path, so the quotes are removed
+// and the segments are joined: all three give "a.b c". After a quoted segment the path ends
+// unless a dot follows, so the type name can come directly after the quote (`a.b`Int64).
+// Escape sequences in a quoted segment are decoded with readQuoted. ok is false if a quoted
+// segment has no closing quote.
+func readPath(s string) (path, rest string, ok bool) {
+	var b strings.Builder
+	i := 0
+	for {
+		if i < len(s) && s[i] == '`' {
+			segment, n, ok := readQuoted(s[i:], '`')
+			if !ok {
+				return "", "", false
+			}
+			b.WriteString(segment)
+			i += n
+		} else {
+			start := i
+			for i < len(s) && s[i] != '.' && s[i] != '`' && !isTypeNameSpace(rune(s[i])) {
+				i++
+			}
+			b.WriteString(s[start:i])
+		}
+
+		if i < len(s) && s[i] == '.' {
+			b.WriteByte('.')
+			i++
+			continue
+		}
+		return b.String(), s[i:], true
+	}
+}
+
+// missingQuoteError is the error for a part of a JSON type whose quoted text has no closing quote.
+func missingQuoteError(t Type, part string) error {
+	return fmt.Errorf("invalid JSON type %q: missing closing quote in %q", string(t), part)
+}
+
 // splitWithDelimiters splits the string while considering backticks and parentheses
 func splitWithDelimiters(s string) []string {
 	var parts []string
 	var currentPart strings.Builder
 	var brackets int
-	inBackticks := false
+	// quote is the quote character (` or ') of the quoted text we are in, or 0 outside quotes.
+	// Inside quotes, a backslash escapes the next byte. The bytes are copied unchanged: readPath
+	// and readQuoted decode them later.
+	var quote byte
 
 	for i := 0; i < len(s); i++ {
+		if quote != 0 {
+			currentPart.WriteByte(s[i])
+			switch {
+			case s[i] == '\\' && i+1 < len(s):
+				i++
+				currentPart.WriteByte(s[i])
+			case s[i] == quote:
+				quote = 0
+			}
+			continue
+		}
+
 		switch s[i] {
-		case '`':
-			inBackticks = !inBackticks
+		case '`', '\'':
+			quote = s[i]
 			currentPart.WriteByte(s[i])
 		case '(':
 			brackets++
@@ -1099,7 +1276,7 @@ func splitWithDelimiters(s string) []string {
 			brackets--
 			currentPart.WriteByte(s[i])
 		case ',':
-			if !inBackticks && brackets == 0 {
+			if brackets == 0 {
 				parts = append(parts, currentPart.String())
 				currentPart.Reset()
 			} else {
