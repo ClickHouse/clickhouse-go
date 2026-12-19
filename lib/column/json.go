@@ -955,10 +955,9 @@ func (c *JSON) decodeObjectHeader(reader *proto.Reader) error {
 	if err != nil {
 		return fmt.Errorf("failed to read total dynamic paths for json column: %w", err)
 	}
-	c.totalDynamicPaths = int(totalDynamicPaths)
 
-	c.dynamicPaths = make([]string, 0, c.totalDynamicPaths)
-	for i := 0; i < c.totalDynamicPaths; i++ {
+	c.dynamicPaths = make([]string, 0, countAllocHint(totalDynamicPaths))
+	for i := uint64(0); i < totalDynamicPaths; i++ {
 		dynamicPath, err := reader.Str()
 		if err != nil {
 			return fmt.Errorf("failed to read dynamic path name bytes at index %d for json column: %w", i, err)
@@ -967,6 +966,7 @@ func (c *JSON) decodeObjectHeader(reader *proto.Reader) error {
 		c.dynamicPaths = append(c.dynamicPaths, dynamicPath)
 		c.dynamicPathsIndex[dynamicPath] = len(c.dynamicPaths) - 1
 	}
+	c.totalDynamicPaths = len(c.dynamicPaths)
 
 	for i, col := range c.typedColumns {
 		if serialize, ok := col.(CustomSerialization); ok {
