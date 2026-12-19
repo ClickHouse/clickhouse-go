@@ -42,6 +42,10 @@ func (col *DateTime64) Name() string {
 
 func (col *DateTime64) parse(t Type, tz *time.Location) (_ Interface, err error) {
 	col.chType = t
+	// Keep the declared name for Variant and Dynamic type lookups.
+	if t == "DateTime64" {
+		t = "DateTime64(3)"
+	}
 	switch params := strings.Split(t.params(), ","); len(params) {
 	case 2:
 		precision, err := strconv.ParseInt(params[0], 10, 8)
