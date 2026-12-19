@@ -60,6 +60,35 @@ func TestExtractEnumNamedValues(t *testing.T) {
 			},
 		},
 		{
+			// the server reads a doubled quote in a label as one quote
+			name:         "Enum8 with doubled quotes in value",
+			chType:       "Enum8('it''s' = 1, '''' = 2, 'a''''b' = 3, 's' = 4)",
+			expectedType: "Enum8",
+			expectedValues: map[int]string{
+				1: "it's",
+				2: "'",
+				3: "a''b",
+				4: "s",
+			},
+		},
+		{
+			name:         "Enum16 with doubled quotes in value and no index",
+			chType:       "Enum16('it''s', 'b')",
+			expectedType: "Enum16",
+			expectedValues: map[int]string{
+				1: "it's",
+				2: "b",
+			},
+		},
+		{
+			name:         "Enum8 with a doubled quote and an escaped quote in value",
+			chType:       `Enum8('a''b\'c' = 1)`,
+			expectedType: "Enum8",
+			expectedValues: map[int]string{
+				1: "a'b'c",
+			},
+		},
+		{
 			name:         "Enum8 with spaces",
 			chType:       "Enum8('a' = 1, 'b' = 2)",
 			expectedType: "Enum8",
