@@ -439,7 +439,16 @@ func (col *{{ .ChType }}) AppendRow(v any) error {
             return col.AppendRow(val)
         }
 
-		if rv := reflect.ValueOf(v); rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
+		rv := reflect.ValueOf(v)
+		if integerConversionOverflows(rv, col.ScanType()) {
+			return &ColumnConverterError{
+				Op:   "AppendRow",
+				To:   "{{ .ChType }}",
+				From: fmt.Sprintf("%T", v),
+				Hint: fmt.Sprintf("value %v is out of range for {{ .ChType }} (integer overflow)", v),
+			}
+		}
+		if rv.Kind() == col.ScanType().Kind() || rv.CanConvert(col.ScanType()) {
 			col.col.Append(rv.Convert(col.ScanType()).Interface().({{ .GoType }}))
 		} else {
 			return &ColumnConverterError{
