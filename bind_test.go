@@ -1390,3 +1390,34 @@ func TestBindDuration_Time64Precision(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "SELECT map('a', '00:00:01.123')", q)
 }
+
+func TestBindNamed_SystemVariablesDoubleAt(t *testing.T) {
+	t.Run("preserves @@version while binding @p", func(t *testing.T) {
+		q, err := bind(time.UTC, "SELECT @@version, toString(@p)", Named("p", 5))
+		assert.NoError(t, err)
+		assert.Equal(t, "SELECT @@version, toString(5)", q)
+	})
+
+	t.Run("preserves @@version when @version arg is provided", func(t *testing.T) {
+		q, err := bind(time.UTC, "SELECT @@version, toString(@version)", Named("version", "x"))
+		assert.NoError(t, err)
+		assert.Equal(t, "SELECT @@version, toString('x')", q)
+	})
+
+	t.Run("preserves @@version with no matching placeholder", func(t *testing.T) {
+		q, err := bind(time.UTC, "SELECT @@version", Named("p", 5))
+		assert.NoError(t, err)
+		assert.Equal(t, "SELECT @@version", q)
+	})
+
+	t.Run("preserves multiple @@ system variables alongside named params", func(t *testing.T) {
+		q, err := bind(time.UTC, "SELECT @@max_threads, @@version, @a, @b", Named("a", 1), Named("b", "ok"))
+		assert.NoError(t, err)
+		assert.Equal(t, "SELECT @@max_threads, @@version, 1, 'ok'", q)
+	})
+
+	t.Run("still errors on missing real named parameter alongside @@version", func(t *testing.T) {
+		_, err := bind(time.UTC, "SELECT @@version, @missing", Named("p", 1))
+		assert.ErrorContains(t, err, `have no arg for "@missing" param`)
+	})
+}
