@@ -170,14 +170,20 @@ type Options struct {
 	// instead of Logger.
 	Logger *slog.Logger
 
-	Settings             Settings
-	Compression          *Compression
-	DialTimeout          time.Duration // default 30 second
-	MaxOpenConns         int           // default MaxIdleConns + 5
-	MaxIdleConns         int           // default 5
-	ConnMaxLifetime      time.Duration // default 1 hour
-	ConnOpenStrategy     ConnOpenStrategy
-	FreeBufOnConnRelease bool              // drop preserved memory buffer after each query
+	Settings         Settings
+	Compression      *Compression
+	DialTimeout      time.Duration // default 30 second
+	MaxOpenConns     int           // default MaxIdleConns + 5
+	MaxIdleConns     int           // default 5
+	ConnMaxLifetime  time.Duration // default 1 hour
+	ConnOpenStrategy ConnOpenStrategy
+
+	// FreeBufOnConnRelease drops the connection's encode and compression buffers
+	// when a connection is released back to the pool.
+	// Only applies to clickhouse.Open over the Native protocol; it has no effect
+	// with clickhouse.OpenDB (database/sql) or Protocol: HTTP.
+	FreeBufOnConnRelease bool
+
 	HttpHeaders          map[string]string // set additional headers on HTTP requests
 	HttpUrlPath          string            // set additional URL path for HTTP requests
 	HttpMaxConnsPerHost  int               // MaxConnsPerHost for http.Transport

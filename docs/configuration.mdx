@@ -31,7 +31,7 @@ When opening a connection, an Options struct can be used to control client behav
 | `Settings` | `Settings` | — | Map of ClickHouse settings applied to every query. Individual queries can override via [context](/integrations/language-clients/go/clickhouse-api#using-context). |
 | `Compression` | `*Compression` | `nil` | Block-level compression. See [Compression](#compression). |
 | `ReadTimeout` | `time.Duration` | — | Maximum time to wait for a read from the server on a single call. |
-| `FreeBufOnConnRelease` | `bool` | `false` | If true, releases the connection's memory buffer back to the pool on every query. Reduces memory usage at a small CPU cost. |
+| `FreeBufOnConnRelease` | `bool` | `false` | If true, drops the connection's encode and compression buffers when the connection is returned to the pool. Reduces memory usage at a small CPU cost (`clickhouse.Open` with Native protocol only; ignored by `clickhouse.OpenDB` / `database/sql` and HTTP). |
 | `Logger` | `*slog.Logger` | `nil` | Structured logger (Go `log/slog`). See [Logging](#logging). |
 | `Debug` | `bool` | `false` | **Deprecated.** Use `Logger` instead. Enables legacy debug output to stdout. |
 | `Debugf` | `func(string, ...any)` | — | **Deprecated.** Use `Logger` instead. Custom debug log function. Requires `Debug: true`. |
