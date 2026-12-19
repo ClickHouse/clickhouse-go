@@ -208,12 +208,40 @@ func (c *JSON) scanTypedPathToValue(path string, row int, value reflect.Value) e
 	}
 
 	col := c.typedColumns[colIndex]
+	if value.Kind() == reflect.Interface && value.NumMethod() == 0 {
+		if v := jsonTypedPathRow(col, row); v != nil {
+			value.Set(reflect.ValueOf(v))
+		} else {
+			value.SetZero()
+		}
+		return nil
+	}
+
 	err := col.ScanRow(value.Addr().Interface(), row)
 	if err != nil {
 		return fmt.Errorf("failed to scan %s column into typed path \"%s\": %w", col.Type(), path, err)
 	}
 
 	return nil
+}
+
+// jsonTypedPathRow returns the underlying Go value for a non-null JSON path.
+// Nullable.Row returns a pointer even when the caller requests a value.
+func jsonTypedPathRow(col Interface, row int) any {
+	if dict, ok := col.(*LowCardinality); ok && dict.nullable {
+		row = dict.indexRowNum(row)
+		if row == 0 {
+			return nil
+		}
+		col = dict.index
+	}
+	if nullable, ok := col.(*Nullable); ok {
+		if nullable.enable && nullable.nulls.Row(row) == 1 {
+			return nil
+		}
+		col = nullable.Base()
+	}
+	return col.Row(row, false)
 }
 
 // scanDynamicPathToValue scans the provided typed path into a `reflect.Value`
