@@ -549,6 +549,64 @@ func TestBindNamedDollar(t *testing.T) {
 	})
 }
 
+// "@@name" is a server global variable, not a placeholder (#2314).
+func TestBindNamedGlobalVariable(t *testing.T) {
+	assets := []struct {
+		name     string
+		query    string
+		params   []any
+		expected string
+	}{
+		{
+			name:     "beside a placeholder",
+			query:    "SELECT @@version, toString(@p)",
+			params:   []any{Named("p", 5)},
+			expected: "SELECT @@version, toString(5)",
+		},
+		{
+			name:     "with an argument of the same name",
+			query:    "SELECT @@version, @version",
+			params:   []any{Named("version", "x")},
+			expected: "SELECT @@version, 'x'",
+		},
+		{
+			name:     "at the end of the query",
+			query:    "SELECT @p, @@max_allowed_packet",
+			params:   []any{Named("p", 1)},
+			expected: "SELECT 1, @@max_allowed_packet",
+		},
+		{
+			name:     "next to a placeholder",
+			query:    "SELECT @p+@@version",
+			params:   []any{Named("p", 1)},
+			expected: "SELECT 1+@@version",
+		},
+		{
+			name:     "with a date argument",
+			query:    "SELECT @@version, @d",
+			params:   []any{DateNamed("d", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), Seconds)},
+			expected: "SELECT @@version, toDateTime('2026-01-02 03:04:05')",
+		},
+	}
+	for _, asset := range assets {
+		t.Run(asset.name, func(t *testing.T) {
+			actual, err := bind(time.UTC, asset.query, asset.params...)
+			require.NoError(t, err)
+			assert.Equal(t, asset.expected, actual)
+		})
+	}
+	t.Run("only global variables", func(t *testing.T) {
+		query := "SELECT @@version, @@max_allowed_packet"
+		actual, err := bind(time.UTC, query, Named("unused", 1))
+		require.NoError(t, err)
+		assert.Equal(t, query, actual)
+	})
+	t.Run("missing placeholder still fails", func(t *testing.T) {
+		_, err := bind(time.UTC, "SELECT @@version, @p", Named("q", 1))
+		require.ErrorContains(t, err, `have no arg for "@p" param`)
+	})
+}
+
 func TestFormatTime(t *testing.T) {
 	var (
 		t1, _   = time.Parse("2006-01-02 15:04:05", "2022-01-12 15:00:00")
