@@ -495,14 +495,21 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 		}
 	}
 
+	// prevToken is the index of the last byte of the token before i: the last
+	// byte that is not whitespace and not part of a comment, or -1.
+	prevToken := -1
+	accounts := isAccountStatement(query)
 	for i := 0; i < len(query); i++ {
 		if end := state.skipHeredoc(query, i); end > i {
 			i = end
+			prevToken = end
 			continue
 		}
 		// A named placeholder is "@" followed by at least one name character, and
 		// only counts outside of quoted identifiers, string literals and comments.
-		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) {
+		// An "@" that is part of other syntax (the JSON subobject j.@a, the
+		// account u1@localhost) is not a placeholder.
+		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) && !atContinuesToken(query, i, prevToken, accounts) {
 			j := i + 1
 			for j < len(query) && isNameChar(query[j]) {
 				j++
@@ -516,9 +523,15 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 			}
 			lastMatchIndex = j - 1
 			i = j - 1
+			prevToken = i
 			continue
 		}
-		i = state.update(query, i)
+		inComment := state.inLineComment || state.blockComment > 0
+		end := state.update(query, i)
+		if !inComment && !state.inLineComment && state.blockComment == 0 && !isSpace(query[i]) {
+			prevToken = end
+		}
+		i = end
 	}
 
 	// If there were no replacements, quick return without copying the string.
@@ -530,6 +543,296 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 		return "", fmt.Errorf("have no arg for %q param", param)
 	}
 	return string(buf), nil
+}
+
+// atContinuesToken reports whether the "@" at pos is part of the syntax around
+// it rather than a placeholder. prevToken is the index of the last byte of the
+// token before pos, skipping whitespace and comments, or -1. The caller only
+// calls this outside quoted text and comments.
+//
+//   - After a dot, "@" starts a JSON subobject path: j.@a reads the subobject a
+//     of j. The server skips whitespace and comments between the tokens, so
+//     j. @a and j./* c */@a are the same path.
+//   - In a statement that names accounts (see isAccountStatement), an "@" right
+//     after a name or a closing quote joins a user name and a host:
+//     u1@localhost, 'u1'@localhost. A keyword such as BY or LIKE right before
+//     the "@" is not a user name, so BY@pw and LIKE@pattern stay placeholders,
+//     unless the keyword stands where the statement names an account
+//     (see namesAccountAt), as in CREATE USER name@localhost.
+//
+// Everywhere else an "@" right after a word is a placeholder, as in
+// SELECT 'abc' LIKE@pattern.
+func atContinuesToken(query string, pos, prevToken int, accounts bool) bool {
+	if prevToken >= 0 && query[prevToken] == '.' {
+		return true
+	}
+	if !accounts || pos == 0 || prevToken != pos-1 {
+		return false
+	}
+	switch prev := query[pos-1]; prev {
+	case '\'', '"', '`':
+		// An escaped quote outside quoted text opens and closes nothing.
+		return !isEscaped(query, pos-1)
+	default:
+		if !isNameChar(prev) {
+			return false
+		}
+		start := pos - 1
+		for start > 0 && isNameChar(query[start-1]) {
+			start--
+		}
+		if _, keyword := keywordsBeforeValue[strings.ToUpper(query[start:pos])]; !keyword {
+			return true
+		}
+		// A keyword can also be an unquoted user name, as in
+		// CREATE USER name@localhost. It is one when it stands where the
+		// statement names an account.
+		return namesAccountAt(query, start)
+	}
+}
+
+// accountIntroducers lists words after which an access statement names an
+// account: CREATE USER name@h, DROP USER IF EXISTS name@h, GRANT r TO all@h,
+// REVOKE r FROM name@h, EXECUTE AS name@h, DEFAULT ROLE ALL EXCEPT name@h.
+// FOR and REPLACE are not here: they are only introducers in SHOW GRANTS FOR
+// and CREATE USER OR REPLACE (see namesAccountAt), and elsewhere, as in
+// db.replace or db.for as a table name, they must not be read as introducers.
+var accountIntroducers = map[string]struct{}{
+	"USER": {}, "USERS": {}, "ROLE": {}, "ROLES": {}, "TO": {}, "FROM": {},
+	"EXISTS": {}, "AS": {}, "EXCEPT": {}, "GRANTEES": {},
+}
+
+// skipSpaceAndCommentsBackward returns the index just before pos after
+// skipping whitespace and comments backwards: block comments (nested, ending
+// in "*/") and line comments ("--" or "#" to the end of the line, which the
+// caller has crossed by skipping the newline that ends them). It stops at
+// the last byte of the token before pos.
+func skipSpaceAndCommentsBackward(query string, pos int) int {
+	for pos > 0 {
+		sawNewline := false
+		for pos > 0 && isSpace(query[pos-1]) {
+			if query[pos-1] == '\n' {
+				sawNewline = true
+			}
+			pos--
+		}
+		if pos == 0 {
+			return 0
+		}
+		// A line comment can precede a token only across its ending newline,
+		// so look for one before the block check: a line comment swallows a
+		// "*/" inside it. The search scans the line forwards so that a "--"
+		// or "#" inside a string or an earlier block comment is not mistaken
+		// for the comment that ends the line.
+		if sawNewline {
+			if start, ok := lineCommentStartBefore(query, pos); ok {
+				pos = start
+				continue
+			}
+		}
+		if pos >= 2 && query[pos-2:pos] == "*/" {
+			if start, ok := blockCommentStartBackward(query, pos); ok {
+				pos = start
+				continue
+			}
+		}
+		return pos
+	}
+	return pos
+}
+
+// blockCommentStartBackward returns the index of the "/*" that opens the
+// block comment ending at pos, counting nested comments backwards.
+func blockCommentStartBackward(query string, pos int) (int, bool) {
+	depth := 0
+	for i := pos; i >= 2; {
+		switch query[i-2 : i] {
+		case "*/":
+			depth++
+			i -= 2
+			continue
+		case "/*":
+			depth--
+			i -= 2
+			if depth == 0 {
+				return i, true
+			}
+			continue
+		}
+		i--
+	}
+	return 0, false
+}
+
+// lineCommentStartBefore returns the index where the line comment on the line
+// ending at pos starts ("--" or "#"), scanning that line forwards and
+// ignoring markers inside quoted text or a block comment on the line.
+func lineCommentStartBefore(query string, pos int) (int, bool) {
+	start := pos
+	for start > 0 && query[start-1] != '\n' {
+		start--
+	}
+	var state bindQuoteState
+	for i := start; i < pos; i++ {
+		if !state.inProtectedContext() && (query[i] == '#' || strings.HasPrefix(query[i:pos], "--")) {
+			return i, true
+		}
+		i = state.update(query, i)
+	}
+	return 0, false
+}
+
+// previousWord returns the start and end (exclusive) of the bare word before
+// end, skipping whitespace and comments backwards. ok is false when no bare
+// word precedes end.
+func previousWord(query string, end int) (int, int, bool) {
+	pos := skipSpaceAndCommentsBackward(query, end)
+	if pos == 0 || !isNameChar(query[pos-1]) {
+		return 0, 0, false
+	}
+	start := pos
+	for start > 0 && isNameChar(query[start-1]) {
+		start--
+	}
+	return start, pos, true
+}
+
+// namesAccountAt reports whether the word starting at start stands where an
+// access statement names an account: after a comma in a list of accounts or
+// after one of accountIntroducers. FOR counts only after GRANTS (SHOW GRANTS
+// FOR name@h) and REPLACE only after USER OR (CREATE USER OR REPLACE
+// name@h), so a table named db.for or db.replace is not an introducer.
+func namesAccountAt(query string, start int) bool {
+	pos := skipSpaceAndCommentsBackward(query, start)
+	if pos == 0 {
+		return false
+	}
+	if query[pos-1] == ',' {
+		return true
+	}
+	begin := pos
+	for begin > 0 && isNameChar(query[begin-1]) {
+		begin--
+	}
+	if begin == pos {
+		return false
+	}
+	switch strings.ToUpper(query[begin:pos]) {
+	case "FOR":
+		prevStart, prevEnd, ok := previousWord(query, begin)
+		return ok && strings.ToUpper(query[prevStart:prevEnd]) == "GRANTS"
+	case "REPLACE":
+		orStart, orEnd, ok := previousWord(query, begin)
+		if !ok || strings.ToUpper(query[orStart:orEnd]) != "OR" {
+			return false
+		}
+		userStart, userEnd, ok := previousWord(query, orStart)
+		return ok && strings.ToUpper(query[userStart:userEnd]) == "USER"
+	}
+	_, ok := accountIntroducers[strings.ToUpper(query[begin:pos])]
+	return ok
+}
+
+// keywordsBeforeValue lists keywords that can come right before a value in a
+// statement that names accounts, such as IDENTIFIED BY@pw or HOST LIKE@pattern.
+// A word in this list right before an "@" is not a user name, so the "@" starts
+// a placeholder.
+var keywordsBeforeValue = map[string]struct{}{
+	"ALL": {}, "AND": {}, "ANY": {}, "AS": {}, "BETWEEN": {}, "BY": {},
+	"CASE": {}, "CONST": {}, "ELSE": {}, "EXCEPT": {}, "FOR": {}, "FROM": {},
+	"ILIKE": {}, "IN": {}, "INTERVAL": {}, "IP": {}, "IS": {}, "LIKE": {},
+	"MAX": {}, "MIN": {}, "NAME": {}, "NOT": {}, "ON": {}, "OR": {},
+	"REGEXP": {}, "SELECT": {}, "THEN": {}, "TO": {}, "UNTIL": {},
+	"USING": {}, "WHEN": {}, "WHERE": {}, "WITH": {},
+}
+
+// isAccountStatement reports whether query is an access control statement,
+// the only kind of statement that names accounts as user@host: CREATE, ALTER,
+// DROP or MOVE of a user, role, quota, row policy or settings profile, GRANT,
+// REVOKE, SHOW GRANTS, SHOW CREATE of an access entity, SET DEFAULT ROLE and
+// EXECUTE AS.
+func isAccountStatement(query string) bool {
+	words := leadingWords(query, 3)
+	if len(words) == 0 {
+		return false
+	}
+	accessEntity := func(i int) bool {
+		if i >= len(words) {
+			return false
+		}
+		switch words[i] {
+		case "USER", "USERS", "ROLE", "ROLES", "QUOTA", "QUOTAS", "POLICY", "POLICIES",
+			"ROW", "SETTINGS", "PROFILE", "PROFILES":
+			return true
+		}
+		return false
+	}
+	switch words[0] {
+	case "GRANT", "REVOKE":
+		return true
+	case "CREATE", "ALTER", "DROP", "MOVE":
+		return accessEntity(1)
+	case "SHOW":
+		return len(words) > 1 && (words[1] == "GRANTS" || words[1] == "ACCESS" ||
+			(words[1] == "CREATE" && accessEntity(2)))
+	case "SET":
+		return len(words) > 1 && words[1] == "DEFAULT"
+	case "EXECUTE":
+		return len(words) > 1 && words[1] == "AS"
+	}
+	return false
+}
+
+// leadingWords returns up to n bare words at the start of query, in upper
+// case, skipping whitespace and comments. It stops at the first token that is
+// not a bare word.
+func leadingWords(query string, n int) []string {
+	var words []string
+	i := 0
+	for i < len(query) && len(words) < n {
+		switch {
+		case isSpace(query[i]):
+			i++
+		case query[i] == '#' || strings.HasPrefix(query[i:], "--"):
+			for i < len(query) && query[i] != '\n' {
+				i++
+			}
+		case strings.HasPrefix(query[i:], "/*"):
+			depth := 0
+			for i < len(query) {
+				if strings.HasPrefix(query[i:], "/*") {
+					depth++
+					i += 2
+				} else if strings.HasPrefix(query[i:], "*/") {
+					depth--
+					i += 2
+					if depth == 0 {
+						break
+					}
+				} else {
+					i++
+				}
+			}
+		case isNameChar(query[i]) && !isDigit(query[i]):
+			start := i
+			for i < len(query) && isNameChar(query[i]) {
+				i++
+			}
+			words = append(words, strings.ToUpper(query[start:i]))
+		default:
+			return words
+		}
+	}
+	return words
+}
+
+// isSpace reports whether ch is whitespace that separates tokens.
+func isSpace(ch byte) bool {
+	switch ch {
+	case ' ', '\t', '\n', '\r', '\f', '\v':
+		return true
+	}
+	return false
 }
 
 func formatTime(tz *time.Location, scale TimeUnit, value time.Time) (string, error) {
