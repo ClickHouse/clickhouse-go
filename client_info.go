@@ -3,7 +3,6 @@ package clickhouse
 import (
 	"fmt"
 	"runtime"
-	"sort"
 	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
@@ -75,17 +74,4 @@ func (o ClientInfo) String() string {
 	s.WriteByte(')')
 
 	return s.String()
-}
-
-func mapKeysInOrder[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for key := range m {
-		keys = append(keys, key)
-	}
-
-	sort.Slice(keys, func(i, j int) bool {
-		return keys[i] < keys[j]
-	})
-
-	return keys
 }

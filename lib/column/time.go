@@ -5,7 +5,6 @@ import (
 	"database/sql/driver"
 	"fmt"
 	"reflect"
-	"strings"
 	"time"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -157,19 +156,4 @@ func (col *Time) Encode(buffer *proto.Buffer) {
 
 func (col *Time) row(i int) time.Duration {
 	return col.col.Row(i).Duration()
-}
-
-func (col *Time) parseTime(value string) (time.Duration, error) {
-	return parseDuration(value)
-}
-
-// helpers
-
-func parseDuration(value string) (time.Duration, error) {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return time.Duration(0), nil
-	}
-
-	return time.ParseDuration(value)
 }

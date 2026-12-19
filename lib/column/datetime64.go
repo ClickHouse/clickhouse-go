@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
-	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -13,11 +12,6 @@ import (
 	"github.com/ClickHouse/ch-go/proto"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/timezone"
-)
-
-var (
-	minDateTime64, _ = time.Parse("2006-01-02 15:04:05", "1900-01-01 00:00:00")
-	maxDateTime64, _ = time.Parse("2006-01-02 15:04:05", "2262-04-11 23:47:16")
 )
 
 const (
@@ -284,14 +278,6 @@ func (col *DateTime64) row(i int) time.Time {
 		time = time.In(col.timezone)
 	}
 	return time
-}
-
-func (col *DateTime64) timeToInt64(t time.Time) int64 {
-	var timestamp int64
-	if !t.IsZero() {
-		timestamp = t.UnixNano()
-	}
-	return timestamp / int64(math.Pow10(9-int(col.col.Precision)))
 }
 
 func (col *DateTime64) parseDateTime(value string) (tv time.Time, err error) {
