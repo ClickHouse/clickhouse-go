@@ -14,6 +14,77 @@ var colUnEscape = strings.NewReplacer("\\`", "`", "\\\\", "\\")
 
 type Type string
 
+// isTypeSpace reports the bytes that the SQL syntax allows as spacing inside a type
+// name. See https://clickhouse.com/docs/reference/syntax#spaces.
+func isTypeSpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	default:
+		return false
+	}
+}
+
+// trimParenthesisSpace drops the whitespace that the SQL syntax allows after "(" and
+// before ")" of a type name, so that a name the application writes reads as the type
+// the server reads. Only the wrapped names the switch below lists drop it: the other
+// wrapped names keep the text of their arguments as written. Bytes inside quotes stay
+// as written.
+func trimParenthesisSpace(t Type) Type {
+	s := string(t)
+	start := strings.IndexByte(s, '(')
+	if start <= 0 {
+		return t
+	}
+	switch s[:start] {
+	case "Nullable", "LowCardinality", "Array", "Map", "FixedString", "DateTime", "DateTime64", "Time64":
+	default:
+		return t
+	}
+	var (
+		b     strings.Builder
+		quote byte
+	)
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(s) {
+				i++
+				b.WriteByte(s[i])
+			} else if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch {
+		case c == '\'' || c == '"' || c == '`':
+			quote = c
+			b.WriteByte(c)
+		case c == '(':
+			b.WriteByte(c)
+			for i+1 < len(s) && isTypeSpace(s[i+1]) {
+				i++
+			}
+		case isTypeSpace(c):
+			last := i
+			for last+1 < len(s) && isTypeSpace(s[last+1]) {
+				last++
+			}
+			// Drop the run of spacing when the parenthesis closes right after it.
+			if last+1 < len(s) && s[last+1] == ')' {
+				i = last
+				continue
+			}
+			b.WriteByte(c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return Type(b.String())
+}
+
 func (t Type) params() string {
 	switch start, end := strings.Index(string(t), "("), strings.LastIndex(string(t), ")"); {
 	case len(t) == 0, start <= 0, end <= 0, end < start:
