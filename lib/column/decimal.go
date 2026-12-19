@@ -31,22 +31,52 @@ func (col *Decimal) Reset() {
 	col.col.Reset()
 }
 
+// decimalPrecisionBySize holds the precision of the DecimalN(S) aliases.
+var decimalPrecisionBySize = map[string]int{
+	"Decimal32":  9,
+	"Decimal64":  18,
+	"Decimal128": 38,
+	"Decimal256": 76,
+}
+
 func (col *Decimal) parse(t Type) (_ *Decimal, err error) {
 	col.chType = t
-	params := strings.Split(t.params(), ",")
-	if len(params) != 2 {
+	name, _, _ := strings.Cut(string(t), "(")
+	name = strings.TrimSpace(name)
+
+	var precision, scale string
+	switch params := t.params(); {
+	case name == "Decimal" && !strings.Contains(string(t), "("):
+		// Decimal is the same as Decimal(10, 0).
+		precision, scale = "10", "0"
+	case name == "Decimal":
+		// Decimal(P) is the same as Decimal(P, 0).
+		parts := strings.Split(params, ",")
+		switch len(parts) {
+		case 1:
+			precision, scale = parts[0], "0"
+		case 2:
+			precision, scale = parts[0], parts[1]
+		default:
+			return nil, fmt.Errorf("invalid Decimal format: '%s'", t)
+		}
+	case decimalPrecisionBySize[name] != 0:
+		// Decimal32(S), Decimal64(S), Decimal128(S) and Decimal256(S) are Decimal(9|18|38|76, S).
+		if params == "" || strings.Contains(params, ",") {
+			return nil, fmt.Errorf("invalid Decimal format: '%s'", t)
+		}
+		precision, scale = strconv.Itoa(decimalPrecisionBySize[name]), params
+	default:
 		return nil, fmt.Errorf("invalid Decimal format: '%s'", t)
 	}
-	params[0] = strings.TrimSpace(params[0])
-	params[1] = strings.TrimSpace(params[1])
 
-	if col.precision, err = strconv.Atoi(params[0]); err != nil {
+	if col.precision, err = strconv.Atoi(strings.TrimSpace(precision)); err != nil {
 		return nil, fmt.Errorf("'%s' is not Decimal type: %s", t, err)
 	} else if col.precision < 1 {
 		return nil, errors.New("wrong precision of Decimal type")
 	}
 
-	if col.scale, err = strconv.Atoi(params[1]); err != nil {
+	if col.scale, err = strconv.Atoi(strings.TrimSpace(scale)); err != nil {
 		return nil, fmt.Errorf("'%s' is not Decimal type: %s", t, err)
 	} else if col.scale < 0 || col.scale > col.precision {
 		return nil, errors.New("wrong scale of Decimal type")
