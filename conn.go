@@ -31,7 +31,11 @@ func dial(ctx context.Context, addr string, num int, opt *Options) (*connect, er
 
 	switch {
 	case opt.DialContext != nil:
-		conn, err = opt.DialContext(ctx, addr)
+		// A custom dialer only has the context as its deadline, so bound
+		// this address by DialTimeout like the built-in dialers below.
+		dialCtx, cancel := context.WithTimeout(ctx, opt.DialTimeout)
+		conn, err = opt.DialContext(dialCtx, addr)
+		cancel()
 	default:
 		switch {
 		case opt.TLS != nil:
