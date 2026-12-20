@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -105,6 +106,9 @@ func runShards(t *testing.T, dir string, args ...string) (int, string) {
 	cmd := exec.CommandContext(ctx, bash, append([]string{script}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off")
+	// At the deadline, stop the script with SIGTERM, so that it stops its groups too.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, ctx.Err(), "the script did not stop:\n%s", out)
 	var exitErr *exec.ExitError

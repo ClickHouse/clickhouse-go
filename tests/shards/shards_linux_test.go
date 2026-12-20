@@ -1,5 +1,3 @@
-//go:build linux
-
 package shards
 
 import (
@@ -37,6 +35,7 @@ func TestStopOnSignal(t *testing.T) {
 	}
 	dir := writeModule(t, map[string]string{"a/a_test.go": src, "a/x_test.go": "package a_test\n"})
 	pids := t.TempDir()
+	tmp := t.TempDir() // The TMPDIR of the script, which writes the group logs in a directory there.
 
 	bash, err := exec.LookPath("bash")
 	if err != nil {
@@ -49,10 +48,10 @@ func TestStopOnSignal(t *testing.T) {
 	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, bash, script, "./a=3", "--", "-count=1", "-v")
+	cmd := exec.CommandContext(ctx, bash, script, "./a=3", "--", "-count=1", "-v", "-timeout=2m")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off", "SHARDS_PIDS="+pids)
-	// When the test stops early, the deferred cancel stops the script, and the script its groups.
+	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off",
+		"SHARDS_PIDS="+pids, "TMPDIR="+tmp)
 	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
 	cmd.WaitDelay = 10 * time.Second
 	var output bytes.Buffer
@@ -60,11 +59,25 @@ func TestStopOnSignal(t *testing.T) {
 	cmd.Stderr = &output
 	require.NoError(t, cmd.Start())
 
+	// When the test fails before the end, stop the script, and then each test binary that runs.
+	var testPIDs []int
+	waited := false
+	t.Cleanup(func() {
+		if !waited {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+			_ = cmd.Wait()
+		}
+		for _, pid := range testPIDs {
+			if running(pid) {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+	})
+
 	// The three groups run at the same time: each test blocks, so the PIDs of all three tests are
 	// there only when the groups run at the same time.
-	var testPIDs []int
 	require.Eventually(t, func() bool {
-		testPIDs = nil
+		var found []int
 		for i := 1; i <= 3; i++ {
 			b, err := os.ReadFile(filepath.Join(pids, strconv.Itoa(i)))
 			if err != nil {
@@ -74,13 +87,29 @@ func TestStopOnSignal(t *testing.T) {
 			if err != nil {
 				return false
 			}
-			testPIDs = append(testPIDs, pid)
+			found = append(found, pid)
 		}
+		testPIDs = found
 		return true
 	}, time.Minute, 50*time.Millisecond, "the groups did not run at the same time")
+	// Wait until go test has copied the first line of each test binary into the group log.
+	require.Eventually(t, func() bool {
+		for i := 0; i < 3; i++ {
+			logs, err := filepath.Glob(filepath.Join(tmp, "tmp.*", strconv.Itoa(i)+".log"))
+			if err != nil || len(logs) != 1 {
+				return false
+			}
+			b, err := os.ReadFile(logs[0])
+			if err != nil || !bytes.Contains(b, []byte(fmt.Sprintf("=== RUN   TestBlock%d\n", i+1))) {
+				return false
+			}
+		}
+		return true
+	}, time.Minute, 50*time.Millisecond, "the group logs have no output")
 
 	require.NoError(t, cmd.Process.Signal(syscall.SIGTERM))
 	err = cmd.Wait()
+	waited = true
 	require.Error(t, err, output.String())
 	require.NoError(t, ctx.Err(), "the script did not stop:\n%s", output.String())
 
