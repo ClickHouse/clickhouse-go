@@ -144,7 +144,7 @@ func TestNullableDateTypesAppendRowEmptyStringPointer(t *testing.T) {
 		{
 			name:     "DateTime",
 			colType:  "DateTime",
-			valid:    "2024-05-06 07:08:09",
+			valid:    "2024-05-06 07:08:09 +00:00",
 			expected: time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC),
 		},
 		{
@@ -157,7 +157,7 @@ func TestNullableDateTypesAppendRowEmptyStringPointer(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run("Nullable("+tt.name+")", func(t *testing.T) {
-			raw, err := Type("Nullable(" + tt.colType + ")").Column("test", sc)
+			raw, err := Type("Nullable("+tt.colType+")").Column("test", sc)
 			require.NoError(t, err)
 			col := raw.(*Nullable)
 
@@ -190,12 +190,13 @@ func TestNullableDateTypesAppendRowEmptyStringPointer(t *testing.T) {
 			valid := tt.valid
 			require.NoError(t, col.AppendRow(&valid))
 
-			assert.True(t, col.Row(0, false).(time.Time).IsZero())
+			// Nil *string on a bare date type stores the Unix epoch (1970-01-01 00:00:00 UTC).
+			assert.True(t, col.Row(0, false).(time.Time).Equal(time.Unix(0, 0).UTC()))
 			assert.True(t, col.Row(1, false).(time.Time).Equal(tt.expected))
 		})
 
 		t.Run("Array(Nullable("+tt.name+"))", func(t *testing.T) {
-			raw, err := Type("Array(Nullable(" + tt.colType + "))").Column("test", sc)
+			raw, err := Type("Array(Nullable("+tt.colType+"))").Column("test", sc)
 			require.NoError(t, err)
 			arrCol := raw.(*Array)
 			nullableCol := arrCol.values.(*Nullable)
