@@ -1,13 +1,16 @@
 package clickhouse
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,9 +25,11 @@ import (
 // mockNetConn is a mock net.Conn that can be configured to return specific errors
 type mockNetConn struct {
 	net.Conn
-	readErr  error
-	writeErr error
-	closed   bool
+	readErr    error
+	writeErr   error
+	closed     bool
+	closeCount int
+	closeErr   error
 }
 
 func (m *mockNetConn) Read(b []byte) (n int, err error) {
@@ -43,7 +48,8 @@ func (m *mockNetConn) Write(b []byte) (n int, err error) {
 
 func (m *mockNetConn) Close() error {
 	m.closed = true
-	return nil
+	m.closeCount++
+	return m.closeErr
 }
 
 func (m *mockNetConn) LocalAddr() net.Addr {
@@ -343,4 +349,53 @@ func TestSendData_ClosesConnectionOnNetOpError(t *testing.T) {
 
 	require.Error(t, err)
 	assert.True(t, conn.isClosed(), "connection should be marked closed after a *net.OpError write failure")
+}
+
+// TestSendData_ClosesSocketOnFinalFlushError verifies that a failed final flush closes the
+// socket, not only marks the connection closed, so release() -> close() does not leak it.
+func TestSendData_ClosesSocketOnFinalFlushError(t *testing.T) {
+	tests := []struct {
+		name     string
+		writeErr error
+	}{
+		{name: "EPIPE", writeErr: syscall.EPIPE},
+		{name: "EOF", writeErr: io.EOF},
+		{name: "net.OpError", writeErr: &net.OpError{Op: "write", Net: "tcp", Err: os.ErrDeadlineExceeded}},
+		{name: "other error", writeErr: errors.New("boom")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mockConn := &mockNetConn{writeErr: tt.writeErr}
+			conn := createMockConnect(mockConn)
+
+			block := proto.NewBlock()
+			require.NoError(t, block.AddColumn("col1", "UInt64"))
+
+			require.Error(t, conn.sendData(block, "test"))
+			assert.True(t, conn.isClosed(), "connection should be marked closed")
+			assert.True(t, mockConn.closed, "socket should be closed after the failed flush")
+
+			// The pool's release() calls close(); it must not close the socket again.
+			require.NoError(t, conn.close())
+			assert.Equal(t, 1, mockConn.closeCount)
+		})
+	}
+}
+
+// TestSendData_DoesNotLogAlreadyClosedSocket verifies that a socket a context watchdog has
+// already closed does not produce a spurious "use of closed network connection" log entry.
+func TestSendData_DoesNotLogAlreadyClosedSocket(t *testing.T) {
+	var logs bytes.Buffer
+	mockConn := &mockNetConn{writeErr: syscall.EPIPE, closeErr: net.ErrClosed}
+	conn := createMockConnect(mockConn)
+	conn.logger = slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	block := proto.NewBlock()
+	require.NoError(t, block.AddColumn("col1", "Int32"))
+	require.NoError(t, block.Append(int32(1)))
+
+	require.Error(t, conn.sendData(block, ""))
+	assert.True(t, conn.isClosed())
+	assert.Equal(t, 1, mockConn.closeCount)
+	assert.NotContains(t, logs.String(), "close socket of broken connection")
 }
