@@ -34,6 +34,23 @@ jobs:
          github.event.label.name == 'tests:run-cloud' &&
          github.event.pull_request.head.repo.full_name == github.repository)
       )
+    # One Cloud job at a time across all runs of this workflow: all runs use the same ClickHouse
+    # Cloud service, and the tests of two runs at the same time can make each other fail. A job
+    # waits until the job before it has finished. With `queue: max`, all waiting jobs (up to 100)
+    # stay in the queue; with the default, a new job would cancel the job that waits.
+    # Every label on a pull request starts this workflow. A run for another label than
+    # `tests:run-cloud` gets a group of its own, so it does not wait behind a Cloud run. Keep the
+    # label name the same as in the `if` above.
+    concurrency:
+      group: >-
+        ${{ (github.event_name != 'pull_request' || github.event.label.name == 'tests:run-cloud')
+        && 'tests-cloud' || format('tests-cloud-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
+    # A job takes about 20 minutes. The limit stops a stuck job, which would otherwise hold the
+    # group, and so all waiting Cloud jobs, for the default of 6 hours. Keep it above the go test
+    # timeout (CLICKHOUSE_TEST_TIMEOUT below), so that a hung test still prints its stack traces.
+    timeout-minutes: 45
     runs-on: ubuntu-26.04-arm
     permissions:
       contents: read
