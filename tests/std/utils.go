@@ -114,7 +114,7 @@ func GetDSNConnection(environment string, protocol clickhouse.Protocol, secure b
 		Scheme:   scheme,
 		User:     url.UserPassword(env.Username, env.Password),
 		Host:     fmt.Sprintf("%s:%d", env.Host, port),
-		Path:     env.Database,
+		Path:     env.DatabaseFor(protocol),
 		RawQuery: query.Encode(),
 	}
 
@@ -243,7 +243,7 @@ func GetOpenDBConnection(environment string, protocol clickhouse.Protocol, setti
 	return clickhouse.OpenDB(&clickhouse.Options{
 		Addr: []string{fmt.Sprintf("%s:%d", env.Host, port)},
 		Auth: clickhouse.Auth{
-			Database: env.Database,
+			Database: env.DatabaseFor(protocol),
 			Username: env.Username,
 			Password: env.Password,
 		},
@@ -302,7 +302,7 @@ func GetOpenDBConnectionJWT(environment string, protocol clickhouse.Protocol, se
 	return clickhouse.OpenDB(&clickhouse.Options{
 		Addr: []string{fmt.Sprintf("%s:%d", env.Host, port)},
 		Auth: clickhouse.Auth{
-			Database: env.Database,
+			Database: env.DatabaseFor(protocol),
 		},
 		GetJWT:      jwtFunc,
 		Settings:    settings,

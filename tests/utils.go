@@ -418,7 +418,7 @@ func ClientOptionsFromEnv(env ClickHouseTestEnvironment, settings clickhouse.Set
 		Protocol: protocol,
 		Settings: settings,
 		Auth: clickhouse.Auth{
-			Database: env.Database,
+			Database: env.DatabaseFor(protocol),
 			Username: env.Username,
 			Password: env.Password,
 		},
@@ -481,7 +481,7 @@ func GetConnection(testSet string, t *testing.T, protocol clickhouse.Protocol, s
 	case clickhouse.HTTP:
 		// Sessionless by default; tests needing a server-side session opt in via
 		// settings["session_id"] (or GetConnectionHTTP). See getHTTPConnection.
-		return getHTTPConnection(env, "", env.Database, settings, tlsConfig, compression)
+		return getHTTPConnection(env, "", env.DatabaseFor(clickhouse.HTTP), settings, tlsConfig, compression)
 	default:
 		return nil, fmt.Errorf("unknown protocol: %s", protocol)
 	}
@@ -514,7 +514,7 @@ func GetConnectionHTTP(testSet string, sessionName string, settings clickhouse.S
 		return nil, err
 	}
 
-	return getHTTPConnection(env, sessionName, env.Database, settings, tlsConfig, compression)
+	return getHTTPConnection(env, sessionName, env.DatabaseFor(clickhouse.HTTP), settings, tlsConfig, compression)
 }
 
 func GetJWTConnection(testSet string, settings clickhouse.Settings, tlsConfig *tls.Config, maxConnLifetime time.Duration, jwtFunc clickhouse.GetJWTFunc) (driver.Conn, error) {
@@ -763,6 +763,27 @@ func getJWTConnection(env ClickHouseTestEnvironment, database string, settings c
 	return conn, err
 }
 
+// DatabaseFor returns the database of the test run for protocol: env.Database for Native,
+// and env.Database with the suffix "-http" for HTTP. CreateDatabase creates both.
+//
+// The Native and the HTTP subtest of a test often use the same table name. With a database
+// for each protocol, they never use the same table. On a server with more than one replica
+// (ClickHouse Cloud), an HTTP request can go to another replica than the native connection.
+// That replica can still have a table that the other subtest dropped, or not yet have a
+// table that the other subtest created.
+func (env *ClickHouseTestEnvironment) DatabaseFor(protocol clickhouse.Protocol) string {
+	if protocol == clickhouse.HTTP {
+		return env.Database + "-http"
+	}
+	return env.Database
+}
+
+func (env *ClickHouseTestEnvironment) databases() []string {
+	return []string{env.DatabaseFor(clickhouse.Native), env.DatabaseFor(clickhouse.HTTP)}
+}
+
+// CreateDatabase creates the databases of the test set, one for each protocol (see
+// DatabaseFor).
 func CreateDatabase(testSet string) error {
 	env, err := GetTestEnvironment(testSet)
 	if err != nil {
@@ -773,11 +794,30 @@ func CreateDatabase(testSet string) error {
 		return err
 	}
 	defer conn.Close()
-	return conn.Exec(context.Background(), fmt.Sprintf("CREATE DATABASE `%s`", env.Database))
+	return createDatabases(context.Background(), conn, env.databases())
 }
 
-// DropDatabase drops the database created by CreateDatabase. Against an external
-// server (e.g. ClickHouse Cloud) nothing else removes it, so every run would leak one.
+// createDatabases creates the databases in order. When a CREATE fails, it drops the
+// databases that it already created, because the caller does not drop them after an error.
+func createDatabases(ctx context.Context, conn driver.Conn, databases []string) error {
+	for i, database := range databases {
+		createErr := conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE `%s`", database))
+		if createErr == nil {
+			continue
+		}
+		errs := []error{createErr}
+		for _, created := range databases[:i] {
+			if err := conn.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", created)); err != nil {
+				errs = append(errs, fmt.Errorf("drop database %s after the failed create: %w", created, err))
+			}
+		}
+		return errors.Join(errs...)
+	}
+	return nil
+}
+
+// DropDatabase drops the databases created by CreateDatabase. Against an external
+// server (e.g. ClickHouse Cloud) nothing else removes them, so every run would leak them.
 func DropDatabase(testSet string) error {
 	env, err := GetTestEnvironment(testSet)
 	if err != nil {
@@ -788,7 +828,13 @@ func DropDatabase(testSet string) error {
 		return err
 	}
 	defer conn.Close()
-	return conn.Exec(context.Background(), fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", env.Database))
+	var errs []error
+	for _, database := range env.databases() {
+		if err := conn.Exec(context.Background(), fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 const (

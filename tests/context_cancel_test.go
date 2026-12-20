@@ -302,7 +302,7 @@ func TestContextCancellationNoConnectionSlotLeak(t *testing.T) {
 		opts := &clickhouse.Options{
 			Addr: []string{fmt.Sprintf("%s:%d", env.Host, port)},
 			Auth: clickhouse.Auth{
-				Database: env.Database,
+				Database: env.DatabaseFor(protocol),
 				Username: env.Username,
 				Password: env.Password,
 			},

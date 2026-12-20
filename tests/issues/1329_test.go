@@ -26,7 +26,7 @@ func Test1329(t *testing.T) {
 
 	scope, err := conn.Begin()
 
-	batch, err := scope.Prepare(fmt.Sprintf("INSERT INTO `%s`.`test_1329`", testEnv.Database))
+	batch, err := scope.Prepare(fmt.Sprintf("INSERT INTO `%s`.`test_1329`", testEnv.DatabaseFor(clickhouse.HTTP)))
 	require.NoError(t, err)
 	_, err = batch.Exec(
 		"str",
