@@ -805,13 +805,10 @@ func createDatabases(ctx context.Context, conn driver.Conn, databases []string) 
 		if createErr == nil {
 			continue
 		}
-		errs := []error{createErr}
-		for _, created := range databases[:i] {
-			if err := conn.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", created)); err != nil {
-				errs = append(errs, fmt.Errorf("drop database %s after the failed create: %w", created, err))
-			}
+		if err := dropDatabases(ctx, conn, databases[:i]); err != nil {
+			return errors.Join(createErr, fmt.Errorf("drop the databases after the failed create: %w", err))
 		}
-		return errors.Join(errs...)
+		return createErr
 	}
 	return nil
 }
@@ -828,9 +825,14 @@ func DropDatabase(testSet string) error {
 		return err
 	}
 	defer conn.Close()
+	return dropDatabases(context.Background(), conn, env.databases())
+}
+
+// dropDatabases drops each of the databases, also after a failed DROP, and returns all errors.
+func dropDatabases(ctx context.Context, conn driver.Conn, databases []string) error {
 	var errs []error
-	for _, database := range env.databases() {
-		if err := conn.Exec(context.Background(), fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)); err != nil {
+	for _, database := range databases {
+		if err := conn.Exec(ctx, fmt.Sprintf("DROP DATABASE IF EXISTS `%s`", database)); err != nil {
 			errs = append(errs, err)
 		}
 	}

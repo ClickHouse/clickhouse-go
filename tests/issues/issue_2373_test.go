@@ -24,7 +24,8 @@ import (
 func Test2373(t *testing.T) {
 	env, err := GetIssuesTestEnvironment()
 	require.NoError(t, err)
-	require.NotEqual(t, env.DatabaseFor(clickhouse.Native), env.DatabaseFor(clickhouse.HTTP))
+	require.Equal(t, env.Database, env.DatabaseFor(clickhouse.Native))
+	require.Equal(t, env.Database+"-http", env.DatabaseFor(clickhouse.HTTP))
 	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	require.NoError(t, err)
 	// GetOpenDBConnection does not read CLICKHOUSE_USE_SSL: it uses the secure port only
@@ -49,7 +50,7 @@ func Test2373(t *testing.T) {
 		})
 		if protocol == clickhouse.HTTP {
 			t.Run("GetConnectionHTTP", func(t *testing.T) {
-				conn, err := clickhouse_tests.GetConnectionHTTP(testSet, t.Name(), nil, nil, nil)
+				conn, err := clickhouse_tests.GetConnectionHTTP(testSet, "", nil, nil, nil)
 				require.NoError(t, err)
 				t.Cleanup(func() { conn.Close() })
 				var got string
