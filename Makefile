@@ -25,10 +25,10 @@ test:
 	@CLICKHOUSE_VERSION=$(CLICKHOUSE_VERSION) CLICKHOUSE_QUORUM_INSERT=$(CLICKHOUSE_QUORUM_INSERT) go test -race -timeout $(CLICKHOUSE_TEST_TIMEOUT) -count=1 -v ./...
 
 # Like `test`, but the tests of each package in CLICKHOUSE_TEST_SHARDS run in several go test
-# processes at the same time (.github/scripts/go-test-shards.sh).
+# processes at the same time (tests/shards/go-test-shards.sh).
 test-shards:
 	@go install -race -v
-	@CLICKHOUSE_VERSION=$(CLICKHOUSE_VERSION) CLICKHOUSE_QUORUM_INSERT=$(CLICKHOUSE_QUORUM_INSERT) ./.github/scripts/go-test-shards.sh "$(CLICKHOUSE_TEST_SHARDS)" -race -timeout $(CLICKHOUSE_TEST_TIMEOUT) -count=1 -v
+	@CLICKHOUSE_VERSION=$(CLICKHOUSE_VERSION) CLICKHOUSE_QUORUM_INSERT=$(CLICKHOUSE_QUORUM_INSERT) ./tests/shards/go-test-shards.sh "$(CLICKHOUSE_TEST_SHARDS)" -race -- -timeout $(CLICKHOUSE_TEST_TIMEOUT) -count=1 -v
 
 lint:
 	golangci-lint run || :
