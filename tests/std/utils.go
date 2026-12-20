@@ -57,6 +57,14 @@ func ServerVersionAtLeast(conn *sql.DB, major, minor, patch uint64) (bool, error
 	}, version), nil
 }
 
+// requireCurrentDatabase checks that conn runs its queries in the given database.
+func requireCurrentDatabase(t testing.TB, conn *sql.DB, database string) {
+	t.Helper()
+	var current string
+	require.NoError(t, conn.QueryRow("SELECT currentDatabase()").Scan(&current))
+	require.Equal(t, database, current)
+}
+
 func GetDSNConnection(environment string, protocol clickhouse.Protocol, secure bool, opts url.Values) (*sql.DB, error) {
 	env, err := clickhouse_tests.GetTestEnvironment(environment)
 	if err != nil {
