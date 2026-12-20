@@ -812,7 +812,7 @@ func formatValueAt(tz *time.Location, scale TimeUnit, v any, mode formatMode, ne
 		return formatFloat(v.Float(), 32, mode), nil
 	case reflect.Float64:
 		return formatFloat(v.Float(), 64, mode), nil
-	case reflect.Ptr:
+	case reflect.Pointer:
 		if v.IsNil() {
 			return "NULL", nil
 		}

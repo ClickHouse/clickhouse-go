@@ -136,7 +136,7 @@ func (col *LowCardinality) AppendRow(v any) error {
 		}
 	}
 	// second check is unfortunate - but we could be passed a *type(nil) e.g. via LowCardinality(Nullable(String))
-	if v == nil || (reflect.ValueOf(v).Kind() == reflect.Ptr && reflect.ValueOf(v).IsNil()) {
+	if v == nil || (reflect.ValueOf(v).Kind() == reflect.Pointer && reflect.ValueOf(v).IsNil()) {
 		col.append.keys = append(col.append.keys, 0)
 		return nil
 	}

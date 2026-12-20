@@ -179,7 +179,7 @@ func (col *Array) append(elem reflect.Value, level int) error {
 	if level < col.depth {
 		switch elem.Kind() {
 		// allows to traverse pointers to slices and slices cast to `any`
-		case reflect.Interface, reflect.Ptr:
+		case reflect.Interface, reflect.Pointer:
 			if !elem.IsNil() {
 				return col.append(elem.Elem(), level)
 			}
@@ -200,7 +200,7 @@ func (col *Array) append(elem reflect.Value, level int) error {
 			From: fmt.Sprintf("%T", elem),
 		}
 	}
-	if elem.Kind() == reflect.Ptr && elem.IsNil() {
+	if elem.Kind() == reflect.Pointer && elem.IsNil() {
 		return col.values.AppendRow(nil)
 	}
 	return col.values.AppendRow(elem.Interface())
@@ -298,7 +298,7 @@ func (col *Array) scanSlice(sliceType reflect.Type, row int, level int) (reflect
 		start = offset.values.col.Row(row - 1)
 	}
 	base := offset.scanType.Elem()
-	isPtr := base.Kind() == reflect.Ptr
+	isPtr := base.Kind() == reflect.Pointer
 
 	var rSlice reflect.Value
 	switch sliceType.Kind() {
