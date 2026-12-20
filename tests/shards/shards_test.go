@@ -3,6 +3,7 @@
 package shards
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -98,10 +100,13 @@ func runShards(t *testing.T, dir string, args ...string) (int, string) {
 	}
 	script, err := filepath.Abs("go-test-shards.sh")
 	require.NoError(t, err)
-	cmd := exec.Command(bash, append([]string{script}, args...)...)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bash, append([]string{script}, args...)...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "GOFLAGS=", "GOWORK=off", "GOTOOLCHAIN=local", "GOPROXY=off")
 	out, err := cmd.CombinedOutput()
+	require.NoError(t, ctx.Err(), "the script did not stop:\n%s", out)
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
 		return exitErr.ExitCode(), string(out)
