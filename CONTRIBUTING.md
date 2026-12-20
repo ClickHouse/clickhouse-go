@@ -17,6 +17,7 @@ make down    # stop and remove containers
 | `make up`       | Start ClickHouse (waits until healthy) |
 | `make down`     | Stop and remove containers |
 | `make test`     | Run the full test suite with `-race` and `-count=1` |
+| `make test-shards` | Like `make test`, but split the tests of the slowest packages into several `go test` processes that run at the same time (`CLICKHOUSE_TEST_SHARDS`). The Cloud workflow uses it. |
 | `make lint`     | Run `golangci-lint` |
 | `make staticcheck` | Run `staticcheck` |
 | `make codegen`  | Regenerate column implementations and update license headers |
