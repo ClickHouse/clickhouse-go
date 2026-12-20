@@ -167,6 +167,13 @@ func (col *Nullable) AppendRow(v any) error {
 		rv = reflect.ValueOf(v)
 	}
 
+	if s, ok := v.(*string); ok && s != nil && *s == "" {
+		switch col.base.(type) {
+		case *Date, *DateTime, *Date32:
+			v = nil
+		}
+	}
+
 	if v == nil || ((rv.Kind() == reflect.Pointer || rv.Kind() == reflect.Map) && rv.IsNil()) {
 		col.nulls.Append(1)
 		// used to detect sql.Null* types

@@ -123,3 +123,108 @@ func TestNullableScanRowNullErrorKeepsDestination(t *testing.T) {
 	require.Error(t, col.ScanRow(&dest, 0))
 	assert.Equal(t, int64(42), dest)
 }
+
+func TestNullableDateTypesAppendRowEmptyStringPointer(t *testing.T) {
+	sc := &ServerContext{Timezone: time.UTC}
+	empty := ""
+	var nilStr *string
+
+	tests := []struct {
+		name     string
+		colType  Type
+		valid    string
+		expected time.Time
+	}{
+		{
+			name:     "Date",
+			colType:  "Date",
+			valid:    "2024-05-06",
+			expected: time.Date(2024, 5, 6, 0, 0, 0, 0, time.UTC),
+		},
+		{
+			name:     "DateTime",
+			colType:  "DateTime",
+			valid:    "2024-05-06 07:08:09",
+			expected: time.Date(2024, 5, 6, 7, 8, 9, 0, time.UTC),
+		},
+		{
+			name:     "Date32",
+			colType:  "Date32",
+			valid:    "2024-05-06",
+			expected: time.Date(2024, 5, 6, 0, 0, 0, 0, time.UTC),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run("Nullable("+tt.name+")", func(t *testing.T) {
+			raw, err := Type("Nullable(" + tt.colType + ")").Column("test", sc)
+			require.NoError(t, err)
+			col := raw.(*Nullable)
+
+			require.NoError(t, col.AppendRow(&empty))
+			require.NoError(t, col.AppendRow(nil))
+			require.NoError(t, col.AppendRow(nilStr))
+			valid := tt.valid
+			require.NoError(t, col.AppendRow(&valid))
+			require.Error(t, col.AppendRow(""))
+
+			assert.Equal(t, uint8(1), col.nulls.Row(0))
+			assert.Nil(t, col.Row(0, false))
+			assert.Equal(t, uint8(1), col.nulls.Row(1))
+			assert.Nil(t, col.Row(1, false))
+			assert.Equal(t, uint8(1), col.nulls.Row(2))
+			assert.Nil(t, col.Row(2, false))
+			assert.Equal(t, uint8(0), col.nulls.Row(3))
+			got := col.Row(3, false).(*time.Time)
+			require.NotNil(t, got)
+			assert.True(t, got.Equal(tt.expected), "expected %v, got %v", tt.expected, *got)
+		})
+
+		t.Run("Bare "+tt.name, func(t *testing.T) {
+			col, err := tt.colType.Column("test", sc)
+			require.NoError(t, err)
+
+			require.Error(t, col.AppendRow(&empty))
+			require.Error(t, col.AppendRow(""))
+			require.NoError(t, col.AppendRow(nilStr))
+			valid := tt.valid
+			require.NoError(t, col.AppendRow(&valid))
+
+			assert.True(t, col.Row(0, false).(time.Time).IsZero())
+			assert.True(t, col.Row(1, false).(time.Time).Equal(tt.expected))
+		})
+
+		t.Run("Array(Nullable("+tt.name+"))", func(t *testing.T) {
+			raw, err := Type("Array(Nullable(" + tt.colType + "))").Column("test", sc)
+			require.NoError(t, err)
+			arrCol := raw.(*Array)
+			nullableCol := arrCol.values.(*Nullable)
+
+			valid := tt.valid
+			require.NoError(t, arrCol.AppendRow([]*string{&empty, &valid, nil}))
+
+			assert.Equal(t, uint8(1), nullableCol.nulls.Row(0))
+			assert.Equal(t, uint8(0), nullableCol.nulls.Row(1))
+			assert.Equal(t, uint8(1), nullableCol.nulls.Row(2))
+
+			row := arrCol.Row(0, false).([]*time.Time)
+			require.Len(t, row, 3)
+			assert.Nil(t, row[0])
+			require.NotNil(t, row[1])
+			assert.True(t, row[1].Equal(tt.expected))
+			assert.Nil(t, row[2])
+		})
+	}
+
+	t.Run("Nullable(String) keeps empty string", func(t *testing.T) {
+		raw, err := Type("Nullable(String)").Column("test", sc)
+		require.NoError(t, err)
+		col := raw.(*Nullable)
+
+		require.NoError(t, col.AppendRow(&empty))
+		assert.Equal(t, uint8(0), col.nulls.Row(0))
+		got := col.Row(0, false).(*string)
+		require.NotNil(t, got)
+		assert.Equal(t, "", *got)
+	})
+}
