@@ -21,13 +21,18 @@ func TestColVariant_parse(t *testing.T) {
 		{typ: "Variant(Array(Map(String, String)), Map(String, Int64))", expectedTypes: []Type{"Array(Map(String, String))", "Map(String, Int64)"}},
 		{typ: "Variant(Array(Map(String, Tuple(a String, b Int64))), Map(String, Int64))", expectedTypes: []Type{"Array(Map(String, Tuple(a String, b Int64)))", "Map(String, Int64)"}},
 		// Issue #2073: quoted delimiters must not hide or split Variant members.
-		{typ: "Variant(Tuple(`z)` Int8), String)", expectedTypes: []Type{"Tuple(`z)` Int8)", "String"}},
-		{typ: "Variant(Tuple(\"x(y\" Int8), String)", expectedTypes: []Type{"Tuple(\"x(y\" Int8)", "String"}},
-		{typ: "Variant(Tuple(`a, b` Int8, `c\\` d` String), String)", expectedTypes: []Type{"Tuple(`a, b` Int8, `c\\` d` String)", "String"}},
+		{typ: "Variant(Tuple(`z)` Int8), String)", expectedTypes: []Type{"String", "Tuple(`z)` Int8)"}},
+		{typ: "Variant(Tuple(\"x(y\" Int8), String)", expectedTypes: []Type{"String", "Tuple(\"x(y\" Int8)"}},
+		{typ: "Variant(Tuple(`a, b` Int8, `c\\` d` String), String)", expectedTypes: []Type{"String", "Tuple(`a, b` Int8, `c\\` d` String)"}},
 		{typ: "Variant(Enum8('x)y' = 1, 'z' = 2), String)", expectedTypes: []Type{"Enum8('x)y' = 1, 'z' = 2)", "String"}},
 		{typ: Type("Variant(" + escapedTuple + ", UInt64)"), expectedTypes: []Type{escapedTuple, "UInt64"}},
 		{typ: Type("Variant(\n\t" + formattedTuple + ",\n\tUInt64)"), expectedTypes: []Type{formattedTuple, "UInt64"}},
 		{typ: Type("Variant(" + controlTuple + ", UInt64)"), expectedTypes: []Type{controlTuple, "UInt64"}},
+		// Issue #2230: members are numbered in the server's sorted order, not the order of the type text.
+		{typ: "Variant(Int64, Float64)", expectedTypes: []Type{"Float64", "Int64"}},
+		{typ: "Variant(UInt64, String, Array(UInt8))", expectedTypes: []Type{"Array(UInt8)", "String", "UInt64"}},
+		{typ: "Variant(Decimal(9,2), Decimal(9, 3))", expectedTypes: []Type{"Decimal(9,2)", "Decimal(9, 3)"}},
+		{typ: "Variant(Tuple(Int64, String), Tuple(Int64,Int8))", expectedTypes: []Type{"Tuple(Int64,Int8)", "Tuple(Int64, String)"}},
 		{typ: "Variant(Array(Tuple(`a, b` Int8, `z)` String)), UInt64)", expectedTypes: []Type{"Array(Tuple(`a, b` Int8, `z)` String))", "UInt64"}},
 		{typ: "Variant(Map(String, Tuple(`x(y` Int8, `c\\` d` String)), UInt64)", expectedTypes: []Type{"Map(String, Tuple(`x(y` Int8, `c\\` d` String))", "UInt64"}},
 	}
@@ -97,4 +102,17 @@ func TestColVariant_appendNullRow(t *testing.T) {
 
 	require.Equal(t, 1, len(col.discriminators))
 	require.Equal(t, VariantNullDiscriminator, col.discriminators[0])
+}
+
+func TestVariantSortKey(t *testing.T) {
+	for in, want := range map[string]string{
+		"Decimal(9,2)":                   "Decimal(9, 2)",
+		"Tuple( a  String ,b Int64 )":    "Tuple(a String, b Int64)",
+		"Map(String,Array(Int64))":       "Map(String, Array(Int64))",
+		"Enum8('a,b' = 1,'c  d' = 2)":    "Enum8('a,b' = 1, 'c  d' = 2)",
+		"Tuple(`x ,y` Int8,\n\t String)": "Tuple(`x ,y` Int8, String)",
+		"String":                         "String",
+	} {
+		assert.Equal(t, want, variantSortKey(in), in)
+	}
 }
