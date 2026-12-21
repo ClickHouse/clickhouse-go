@@ -220,16 +220,9 @@ func WithUserLocation(location *time.Location) QueryOption {
 	}
 }
 
-func ignoreExternalTables() QueryOption {
-	return func(o *QueryOptions) error {
-		o.external = nil
-		return nil
-	}
-}
-
 // contextWithoutQueryOptions returns a child of parent that keeps the parent's
 // cancellation and deadline but drops the per-query fields that change the
-// HTTP server-info handshake: settings, parameters, the query id, external
+// HTTP server-info handshake or ping: settings, parameters, the query id, external
 // tables and the user location. quota_key is a query parameter, not a header,
 // and initial_user is sent only on the native protocol, so those are dropped
 // too. The JWT stays. dial uses the first query's context, and HTTPS copies

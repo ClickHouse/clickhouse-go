@@ -918,7 +918,7 @@ func (h *httpConnect) executeRequest(req *http.Request) (*http.Response, error) 
 }
 
 func (h *httpConnect) ping(ctx context.Context) error {
-	ctx = Context(ctx, ignoreExternalTables())
+	ctx = contextWithoutQueryOptions(ctx)
 	// release func is called by connection pool
 	rows, err := h.query(ctx, func(nativeTransport, error) {}, "SELECT 1")
 	if err != nil {
