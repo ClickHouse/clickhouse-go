@@ -47,6 +47,7 @@ func (h *httpConnect) query(ctx context.Context, release nativeTransportRelease,
 		release(h, err)
 		return nil, err
 	}
+	h.setSessionQueryID(&options)
 	headers := make(map[string]string)
 	switch h.compression {
 	case CompressionZSTD, CompressionLZ4:
@@ -58,6 +59,7 @@ func (h *httpConnect) query(ctx context.Context, release nativeTransportRelease,
 
 	res, err := h.sendQuery(ctx, query, &options, headers) //nolint:bodyclose // false positive
 	if err != nil {
+		h.killCancelledSessionQuery(ctx, &options)
 		err = fmt.Errorf("sendQuery: %w", err)
 		release(h, err)
 		return nil, err
@@ -94,6 +96,7 @@ func (h *httpConnect) query(ctx context.Context, release nativeTransportRelease,
 		err = fmt.Errorf("readData: %w", err)
 		discardAndClose(res.Body)
 		h.compressionPool.Put(rw)
+		h.killCancelledSessionQuery(ctx, &options)
 		release(h, err)
 		return nil, err
 	}
@@ -126,6 +129,7 @@ func (h *httpConnect) query(ctx context.Context, release nativeTransportRelease,
 		}
 		discardAndClose(res.Body)
 		h.compressionPool.Put(rw)
+		h.killCancelledSessionQuery(ctx, &options)
 		close(stream)
 		close(errCh)
 		release(h, nil)
