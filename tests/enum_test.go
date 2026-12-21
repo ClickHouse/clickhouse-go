@@ -210,6 +210,81 @@ func TestNullableEnum(t *testing.T) {
 	})
 }
 
+func TestNullableEnumNilIntPointer(t *testing.T) {
+	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
+		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
+			Method: clickhouse.CompressionLZ4,
+		})
+		ctx := context.Background()
+		require.NoError(t, err)
+		const ddl = `
+			CREATE TABLE test_nullable_enum_nil_int_ptr (
+				  ID   UInt8
+				, Col1 Nullable(Enum8 ('click'   = 5,  'house' = 25))
+				, Col2 Nullable(Enum16('default' = 10, 'value' = 50))
+			) Engine MergeTree() ORDER BY tuple()
+		`
+		require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS test_nullable_enum_nil_int_ptr"))
+		defer func() {
+			conn.Exec(ctx, "DROP TABLE IF EXISTS test_nullable_enum_nil_int_ptr")
+		}()
+		require.NoError(t, conn.Exec(ctx, ddl))
+
+		type enumRow struct {
+			ID   uint8
+			Col1 *int8
+			Col2 *int16
+		}
+
+		v8 := int8(25)
+		v16 := int16(50)
+
+		batch, err := conn.PrepareBatch(ctx, "INSERT INTO test_nullable_enum_nil_int_ptr")
+		require.NoError(t, err)
+		require.NoError(t, batch.Append(uint8(1), (*int8)(nil), (*int16)(nil)))
+		require.NoError(t, batch.Append(uint8(2), &v8, &v16))
+		require.NoError(t, batch.AppendStruct(&enumRow{ID: 3, Col1: nil, Col2: nil}))
+		require.NoError(t, batch.AppendStruct(&enumRow{ID: 4, Col1: &v8, Col2: &v16}))
+		require.Equal(t, 4, batch.Rows())
+		require.NoError(t, batch.Send())
+
+		rows, err := conn.Query(ctx, "SELECT ID, Col1, Col2 FROM test_nullable_enum_nil_int_ptr ORDER BY ID")
+		require.NoError(t, err)
+		defer rows.Close()
+
+		var got []enumRow
+		for rows.Next() {
+			seed8 := int8(5)
+			seed16 := int16(10)
+			row := enumRow{Col1: &seed8, Col2: &seed16}
+			require.NoError(t, rows.Scan(&row.ID, &row.Col1, &row.Col2))
+			got = append(got, row)
+		}
+		require.NoError(t, rows.Err())
+		require.Len(t, got, 4)
+
+		assert.Equal(t, uint8(1), got[0].ID)
+		assert.Nil(t, got[0].Col1)
+		assert.Nil(t, got[0].Col2)
+
+		assert.Equal(t, uint8(2), got[1].ID)
+		require.NotNil(t, got[1].Col1)
+		require.NotNil(t, got[1].Col2)
+		assert.Equal(t, int8(25), *got[1].Col1)
+		assert.Equal(t, int16(50), *got[1].Col2)
+
+		assert.Equal(t, uint8(3), got[2].ID)
+		assert.Nil(t, got[2].Col1)
+		assert.Nil(t, got[2].Col2)
+
+		assert.Equal(t, uint8(4), got[3].ID)
+		require.NotNil(t, got[3].Col1)
+		require.NotNil(t, got[3].Col2)
+		assert.Equal(t, int8(25), *got[3].Col1)
+		assert.Equal(t, int16(50), *got[3].Col2)
+	})
+}
+
 func TestColumnarEnum(t *testing.T) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
