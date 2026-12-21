@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -339,4 +340,108 @@ func splitHello(got []capturedHTTPQuery) (hello, rest []capturedHTTPQuery) {
 		rest = append(rest, c)
 	}
 	return hello, rest
+}
+
+// silentListener accepts connections and never answers them.
+func silentListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		var held []net.Conn
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				for _, c := range held {
+					_ = c.Close()
+				}
+				return
+			}
+			held = append(held, c)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+// An address that accepts the connection and never answers must not use up the
+// time to connect to the next one, as with the native protocol.
+func TestHTTPOpenFailsOverFromUnansweredAddress(t *testing.T) {
+	srv, _ := serveHTTPHello(t)
+	conn, err := Open(&Options{
+		Protocol:         HTTP,
+		Addr:             []string{silentListener(t), srv.Listener.Addr().String()},
+		ConnOpenStrategy: ConnOpenInOrder,
+		DialTimeout:      500 * time.Millisecond,
+		ReadTimeout:      10 * time.Second,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	start := time.Now()
+	_, err = conn.ServerVersion()
+	require.NoError(t, err)
+	elapsed := time.Since(start)
+	require.GreaterOrEqual(t, elapsed, 400*time.Millisecond, "the silent address was not tried first")
+	require.Less(t, elapsed, 3*time.Second)
+}
+
+// The same with database/sql, where the hello was only bounded by ReadTimeout.
+func TestHTTPOpenDBFailsOverFromUnansweredAddress(t *testing.T) {
+	srv, _ := serveHTTPHello(t)
+	db := OpenDB(&Options{
+		Protocol:         HTTP,
+		Addr:             []string{silentListener(t), srv.Listener.Addr().String()},
+		ConnOpenStrategy: ConnOpenInOrder,
+		DialTimeout:      500 * time.Millisecond,
+		ReadTimeout:      time.Minute,
+	})
+	t.Cleanup(func() { _ = db.Close() })
+
+	start := time.Now()
+	conn, err := db.Conn(context.Background())
+	require.NoError(t, err)
+	_ = conn.Close()
+	require.Less(t, time.Since(start), 3*time.Second)
+}
+
+// The caller's cancellation and deadline still stop a server hello that gets no
+// answer; only acquire's own DialTimeout is replaced.
+func TestHTTPOpenCallerContextStopsUnansweredHello(t *testing.T) {
+	conn, err := Open(&Options{
+		Protocol:    HTTP,
+		Addr:        []string{silentListener(t)},
+		DialTimeout: 10 * time.Second,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(200*time.Millisecond, cancel)
+	deadline, cancelDeadline := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancelDeadline()
+	for name, ctx := range map[string]context.Context{"cancel": cancelled, "deadline": deadline} {
+		start := time.Now()
+		require.Error(t, conn.Ping(ctx), name)
+		require.Less(t, time.Since(start), 3*time.Second, name)
+	}
+}
+
+// A caller cancellation that comes after acquire's own DialTimeout has passed
+// still stops dialing the remaining addresses.
+func TestHTTPOpenCallerCancelAfterDialTimeoutStopsFailover(t *testing.T) {
+	conn, err := Open(&Options{
+		Protocol:         HTTP,
+		Addr:             []string{silentListener(t), silentListener(t), silentListener(t)},
+		ConnOpenStrategy: ConnOpenInOrder,
+		DialTimeout:      time.Second,
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(1500*time.Millisecond, cancel)
+	start := time.Now()
+	require.Error(t, conn.Ping(ctx))
+	require.Less(t, time.Since(start), 2200*time.Millisecond)
 }
