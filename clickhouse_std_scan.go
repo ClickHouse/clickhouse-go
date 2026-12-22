@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"reflect"
+	"strings"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
 )
@@ -78,23 +79,30 @@ func (r *stdRows) enumNumber(idx int, dest any) (int64, bool) {
 }
 
 // takesNumber reports whether dest is a pointer to a number or a bool (at any
-// pointer depth), or a sql.Null type for a number or a bool. Other sql.Scanner
-// types get the Enum name, as before.
+// pointer depth), or a sql.Null type for a number or a bool, such as
+// sql.NullInt64 or sql.Null[int8]. Other sql.Scanner types get the Enum name,
+// as before.
 func takesNumber(dest any) bool {
-	switch dest.(type) {
-	case *sql.NullBool, *sql.NullByte, *sql.NullInt16, *sql.NullInt32, *sql.NullInt64, *sql.NullFloat64:
-		return true
-	case sql.Scanner:
-		return false
-	}
 	t := reflect.TypeOf(dest)
 	if t == nil || t.Kind() != reflect.Pointer {
 		return false
 	}
+	if _, ok := dest.(sql.Scanner); ok {
+		// The sql.Null types keep their value in the first field.
+		e := t.Elem()
+		if e.Kind() != reflect.Struct || e.PkgPath() != "database/sql" || !strings.HasPrefix(e.Name(), "Null") || e.NumField() == 0 {
+			return false
+		}
+		return isNumberOrBool(e.Field(0).Type.Kind())
+	}
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	switch t.Kind() {
+	return isNumberOrBool(t.Kind())
+}
+
+func isNumberOrBool(k reflect.Kind) bool {
+	switch k {
 	case reflect.Bool,
 		reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64,

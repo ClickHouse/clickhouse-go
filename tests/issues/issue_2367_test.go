@@ -115,6 +115,28 @@ func TestIssue2367(t *testing.T) {
 			assert.Equal(t, sql.NullBool{Bool: false, Valid: true}, nb)
 		})
 
+		t.Run("Enum into generic sql.Null", func(t *testing.T) {
+			var (
+				n8  sql.Null[int8]
+				n64 sql.Null[int64]
+				nu  sql.Null[uint16]
+				nb  sql.Null[bool]
+				ns  sql.Null[string]
+			)
+			queryRow(t, enum8, &n8, &n64)
+			assert.Equal(t, sql.Null[int8]{V: 5, Valid: true}, n8)
+			assert.Equal(t, sql.Null[int64]{V: 5, Valid: true}, n64)
+
+			queryRow(t, enum16, &nu)
+			assert.Equal(t, sql.Null[uint16]{V: 1000, Valid: true}, nu)
+
+			queryRow(t, enumBool, &nb)
+			assert.Equal(t, sql.Null[bool]{V: false, Valid: true}, nb)
+
+			queryRow(t, enum8, &ns)
+			assert.Equal(t, sql.Null[string]{V: "1", Valid: true}, ns)
+		})
+
 		t.Run("Enum into string still gives the name", func(t *testing.T) {
 			var (
 				s  string
