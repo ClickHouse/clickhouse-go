@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"net"
 	"reflect"
 	"strings"
@@ -169,6 +170,9 @@ func setJSONFieldValue(field reflect.Value, value reflect.Value) error {
 	}
 
 	if value.CanConvert(field.Type()) {
+		if err := validateIntegerConversion(field, value); err != nil {
+			return err
+		}
 		field.Set(value.Convert(field.Type()))
 		return nil
 	}
@@ -188,6 +192,67 @@ func setJSONFieldValue(field reflect.Value, value reflect.Value) error {
 		From: value.Type().String(),
 	}
 
+}
+
+func validateIntegerConversion(field reflect.Value, value reflect.Value) error {
+	switch field.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		var v int64
+		switch value.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			v = value.Int()
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			u := value.Uint()
+			if u > math.MaxInt64 {
+				return outOfRangeError(field, value)
+			}
+			v = int64(u)
+		case reflect.Float32, reflect.Float64:
+			f := value.Float()
+			// -0x1p63 is exact float64(math.MinInt64); 0x1p63 is float64(math.MaxInt64) rounded up, so >= 0x1p63 overflows int64.
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < -0x1p63 || f >= 0x1p63 {
+				return outOfRangeError(field, value)
+			}
+			v = int64(f)
+		default:
+			return nil
+		}
+		if field.OverflowInt(v) {
+			return outOfRangeError(field, value)
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		var u uint64
+		switch value.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			v := value.Int()
+			if v < 0 {
+				return outOfRangeError(field, value)
+			}
+			u = uint64(v)
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			u = value.Uint()
+		case reflect.Float32, reflect.Float64:
+			f := value.Float()
+			// 0x1p64 is float64(math.MaxUint64) rounded up, so >= 0x1p64 overflows uint64.
+			if math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f >= 0x1p64 {
+				return outOfRangeError(field, value)
+			}
+			u = uint64(f)
+		default:
+			return nil
+		}
+		if field.OverflowUint(u) {
+			return outOfRangeError(field, value)
+		}
+	}
+	return nil
+}
+
+func outOfRangeError(field reflect.Value, value reflect.Value) error {
+	return &Error{
+		ColumnType: fmt.Sprint(field.Type()),
+		Err:        fmt.Errorf("value %v is out of range for %s", value.Interface(), field.Type()),
+	}
 }
 
 func getStructFieldValue(field reflect.Value, name string) (reflect.Value, bool) {

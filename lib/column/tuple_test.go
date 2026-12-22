@@ -1,8 +1,11 @@
 package column
 
 import (
+	"math"
+	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -354,4 +357,164 @@ func TestTupleQuotedElementNamesRoundTrip(t *testing.T) {
 
 	err = col.AppendRow(map[string]any{"values": []string{}, "from": "z", "missing": uint8(0)})
 	require.ErrorContains(t, err, "sub column 'missing' does not exist")
+}
+
+func TestSetJSONFieldValueIntegerBounds(t *testing.T) {
+	type customInt16 int16
+	type customUint8 uint8
+
+	t.Run("in range succeeds", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			target any
+			value  any
+			want   any
+		}{
+			{"int64 min int16", new(int16), int64(math.MinInt16), int16(math.MinInt16)},
+			{"int64 max int16", new(int16), int64(math.MaxInt16), int16(math.MaxInt16)},
+			{"uint64 max int64", new(int64), uint64(math.MaxInt64), int64(math.MaxInt64)},
+			{"int64 zero uint8", new(uint8), int64(0), uint8(0)},
+			{"int64 max uint8", new(uint8), int64(math.MaxUint8), uint8(math.MaxUint8)},
+			{"float64 min int64", new(int64), float64(math.MinInt64), int64(math.MinInt64)},
+			{"float64 into int16", new(int16), float64(32767), int16(32767)},
+			{"float64 into uint8", new(uint8), float64(255), uint8(255)},
+			{"custom int16", new(customInt16), int64(1234), customInt16(1234)},
+			{"custom uint8", new(customUint8), int64(200), customUint8(200)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				field := reflect.ValueOf(tc.target).Elem()
+				require.NoError(t, setJSONFieldValue(field, reflect.ValueOf(tc.value)))
+				assert.Equal(t, tc.want, field.Interface())
+			})
+		}
+	})
+
+	t.Run("out of range returns error", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			target any
+			value  any
+		}{
+			{"int64 > int16", new(int16), int64(4294967301)},
+			{"int64 < int16", new(int16), int64(math.MinInt16 - 1)},
+			{"int32 > int8", new(int8), int32(65541)},
+			{"uint32 > int16", new(int16), uint32(4294967295)},
+			{"uint64 > int64", new(int64), uint64(math.MaxUint64)},
+			{"uint64 MaxInt64+1 > int64", new(int64), uint64(math.MaxInt64) + 1},
+			{"int64 negative into uint8", new(uint8), int64(-1)},
+			{"int64 > uint8", new(uint8), int64(256)},
+			{"uint64 > uint16", new(uint16), uint64(65536)},
+			{"float64 1e30 > int64", new(int64), float64(1e30)},
+			{"float64 -1e30 < int64", new(int64), float64(-1e30)},
+			{"float64 2^63 > int64", new(int64), float64(0x1p63)},
+			{"float64 2^64 > uint64", new(uint64), float64(0x1p64)},
+			{"float64 negative into uint8", new(uint8), float64(-1)},
+			{"float64 > int16", new(int16), float64(32768)},
+			{"float64 NaN into int64", new(int64), math.NaN()},
+			{"float64 +Inf into uint64", new(uint64), math.Inf(1)},
+			{"float64 -Inf into int64", new(int64), math.Inf(-1)},
+			{"custom int16 overflow", new(customInt16), int64(40000)},
+			{"custom uint8 negative", new(customUint8), int64(-1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				field := reflect.ValueOf(tc.target).Elem()
+				err := setJSONFieldValue(field, reflect.ValueOf(tc.value))
+				require.Error(t, err)
+				assert.ErrorContains(t, err, "out of range")
+			})
+		}
+	})
+}
+
+func TestArrayAndTupleNarrowIntScanOverflow(t *testing.T) {
+	t.Run("Array(Int64) into []int16", func(t *testing.T) {
+		col, err := Type("Array(Int64)").Column("arr", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow([]int64{4294967301}))
+		require.NoError(t, col.AppendRow([]int64{-32768, 42, 32767}))
+
+		var overflow []int16
+		err = col.ScanRow(&overflow, 0)
+		require.Error(t, err)
+		assert.ErrorContains(t, err, "out of range")
+
+		var ok []int16
+		require.NoError(t, col.ScanRow(&ok, 1))
+		assert.Equal(t, []int16{-32768, 42, 32767}, ok)
+	})
+
+	t.Run("Array(Array(Int64)) into [][]int16", func(t *testing.T) {
+		col, err := Type("Array(Array(Int64))").Column("arr", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow([][]int64{{4294967301}}))
+		require.NoError(t, col.AppendRow([][]int64{{5, -7}}))
+
+		var overflow [][]int16
+		require.Error(t, col.ScanRow(&overflow, 0))
+
+		var ok [][]int16
+		require.NoError(t, col.ScanRow(&ok, 1))
+		assert.Equal(t, [][]int16{{5, -7}}, ok)
+	})
+
+	t.Run("Array(UInt64) into []int64", func(t *testing.T) {
+		col, err := Type("Array(UInt64)").Column("arr", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow([]uint64{math.MaxUint64}))
+
+		var out []int64
+		require.Error(t, col.ScanRow(&out, 0))
+	})
+
+	t.Run("Array(Int64) negative into []uint8", func(t *testing.T) {
+		col, err := Type("Array(Int64)").Column("arr", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow([]int64{-1}))
+
+		var out []uint8
+		require.Error(t, col.ScanRow(&out, 0))
+	})
+
+	t.Run("Array(Float64) 1e30 into []int64", func(t *testing.T) {
+		col, err := Type("Array(Float64)").Column("arr", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow([]float64{1e30}))
+
+		var out []int64
+		require.Error(t, col.ScanRow(&out, 0))
+	})
+
+	t.Run("Tuple(a Int64) into struct{ A int16 }", func(t *testing.T) {
+		type rowStruct struct {
+			A int16 `ch:"a"`
+		}
+		col, err := Type("Tuple(a Int64)").Column("tup", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow(map[string]any{"a": int64(4294967301)}))
+		require.NoError(t, col.AppendRow(map[string]any{"a": int64(42)}))
+
+		var overflow rowStruct
+		require.Error(t, col.ScanRow(&overflow, 0))
+
+		var ok rowStruct
+		require.NoError(t, col.ScanRow(&ok, 1))
+		assert.Equal(t, rowStruct{A: 42}, ok)
+	})
+
+	t.Run("Array(Tuple(a Int64)) into []struct{ A int16 }", func(t *testing.T) {
+		type rowStruct struct {
+			A int16 `ch:"a"`
+		}
+		col, err := Type("Array(Tuple(a Int64))").Column("arr", nil)
+		require.NoError(t, err)
+		require.NoError(t, col.AppendRow([]map[string]any{{"a": int64(4294967301)}}))
+		require.NoError(t, col.AppendRow([]map[string]any{{"a": int64(-100)}, {"a": int64(200)}}))
+
+		var overflow []rowStruct
+		require.Error(t, col.ScanRow(&overflow, 0))
+
+		var ok []rowStruct
+		require.NoError(t, col.ScanRow(&ok, 1))
+		assert.Equal(t, []rowStruct{{A: -100}, {A: 200}}, ok)
+	})
 }
