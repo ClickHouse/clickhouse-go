@@ -801,7 +801,7 @@ func (h *httpConnect) createRequest(ctx context.Context, requestUrl string, read
 	}
 
 	for k, v := range headers {
-		req.Header.Add(k, v)
+		req.Header.Set(k, v)
 	}
 
 	var query url.Values
