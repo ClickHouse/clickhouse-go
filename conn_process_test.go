@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql/driver"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -123,4 +124,91 @@ func TestQueryDeadlineRetiresConnectionWithoutRace(t *testing.T) {
 			}
 		})
 	}
+}
+
+// closeErrConn closes the connection and still returns an error, like
+// tls.Conn.Close when it cannot send the close_notify alert.
+type closeErrConn struct {
+	net.Conn
+	closed chan struct{}
+}
+
+func (c *closeErrConn) Close() error {
+	defer func() {
+		select {
+		case c.closed <- struct{}{}:
+		default:
+		}
+	}()
+	if err := c.Conn.Close(); err != nil {
+		return err
+	}
+	return errors.New("close notify failed")
+}
+
+// A cancelled query closes its stream channel once process returns. The reader
+// may still be blocked on a full stream, so close() must wait for it even when
+// net.Conn.Close fails. Otherwise the reader sends on the closed channel.
+func TestQueryCancelWaitsForReaderWhenCloseFails(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { require.NoError(t, server.Close()) })
+	go func() {
+		// Read the query and the cancel packet until the client side closes.
+		buf := make([]byte, 1024)
+		for {
+			if _, err := server.Read(buf); err != nil {
+				return
+			}
+		}
+	}()
+
+	var data chproto.Buffer
+	var blocks [][]byte
+	for i := range 3 {
+		data.Reset()
+		block := proto.NewBlock()
+		require.NoError(t, block.AddColumn("x", "UInt64"))
+		require.NoError(t, block.Append(uint64(i)))
+		data.PutByte(proto.ServerData)
+		data.PutString("")
+		require.NoError(t, block.Encode(&data, proto.DBMS_MIN_REVISION_WITH_VERSION_PATCH))
+		blocks = append(blocks, bytes.Clone(data.Buf))
+	}
+	// firstBlock reads the first block, and the second block fills the stream.
+	// The last byte of the third block goes in its own write: when that write
+	// returns, the reader is decoding the block and sends it next.
+	last := blocks[2]
+	writes := [][]byte{blocks[0], blocks[1], last[:len(last)-1], last[len(last)-1:]}
+	written := make(chan error, 1)
+	// Write the blocks, then stop. A failed write stops it early.
+	go func() {
+		for _, w := range writes {
+			if _, err := server.Write(w); err != nil {
+				written <- err
+				return
+			}
+		}
+		written <- nil
+	}()
+
+	conn := &closeErrConn{Conn: client, closed: make(chan struct{}, 1)}
+	c := &connect{
+		opt: &Options{}, conn: conn, reader: chproto.NewReader(conn), buffer: new(chproto.Buffer),
+		logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+		revision:        proto.DBMS_MIN_REVISION_WITH_VERSION_PATCH,
+		readTimeout:     10 * time.Second,
+		blockBufferSize: 1,
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rows, err := c.query(ctx, func(nativeTransport, error) {}, "SELECT x")
+	require.NoError(t, err)
+	require.NoError(t, <-written)
+
+	cancel()
+	<-conn.closed
+	// Without the fix, close() returns now and the query goroutine closes the
+	// stream while the reader still sends to it. Give it time to do that.
+	time.Sleep(50 * time.Millisecond)
+	require.ErrorIs(t, rows.Close(), context.Canceled)
 }

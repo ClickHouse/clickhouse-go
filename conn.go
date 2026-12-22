@@ -254,9 +254,9 @@ func (c *connect) close() error {
 	c.closed = true
 	c.closeMutex.Unlock()
 
-	if err := c.conn.Close(); err != nil {
-		return err
-	}
+	// On cancel, process and firstBlock return without waiting for the reader,
+	// so wait here even if Close fails: tls.Conn.Close closes the socket anyway.
+	err := c.conn.Close()
 
 	c.buffer = nil
 	c.compressor = nil
@@ -265,7 +265,7 @@ func (c *connect) close() error {
 	c.reader = nil
 	c.readerMutex.Unlock()
 
-	return nil
+	return err
 }
 
 func (c *connect) progress() (*Progress, error) {
