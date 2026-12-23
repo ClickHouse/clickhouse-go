@@ -94,6 +94,10 @@ func TestAuthConnect(t *testing.T) {
 	require.NoError(t, Auth())
 }
 
+func TestAuthGetPassword(t *testing.T) {
+	require.NoError(t, AuthGetPassword())
+}
+
 func TestBigInt(t *testing.T) {
 	require.NoError(t, ReadWriteBigInt())
 }

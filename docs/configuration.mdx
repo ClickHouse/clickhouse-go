@@ -36,6 +36,7 @@ When opening a connection, an Options struct can be used to control client behav
 | `Debug` | `bool` | `false` | **Deprecated.** Use `Logger` instead. Enables legacy debug output to stdout. |
 | `Debugf` | `func(string, ...any)` | — | **Deprecated.** Use `Logger` instead. Custom debug log function. Requires `Debug: true`. |
 | `GetJWT` | `GetJWTFunc` | — | Callback returning a JWT token for ClickHouse Cloud authentication (HTTPS only). |
+| `GetPassword` | `GetPasswordFunc` | — | Callback returning the password for `Auth.Username`. Use it instead of `Auth.Password`. See [Password callback](#password-callback). |
 | `HttpHeaders` | `map[string]string` | — | Additional HTTP headers sent on every request (HTTP transport only). |
 | `HttpUrlPath` | `string` | — | Additional URL path appended to HTTP requests (HTTP transport only). |
 | `HttpMaxConnsPerHost` | `int` | — | Overrides `MaxConnsPerHost` in the underlying `http.Transport` (HTTP transport only). |
@@ -201,6 +202,32 @@ if err != nil {
 
 v, err := conn.ServerVersion()
 ```
+[Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/auth.go)
+
+### Password callback {#password-callback}
+
+If the password can change while the client runs, for example after a rotation, set `GetPassword` instead of `Auth.Password`:
+
+```go
+conn, err := clickhouse.Open(&clickhouse.Options{
+    Addr: []string{fmt.Sprintf("%s:%d", env.Host, env.Port)},
+    Auth: clickhouse.Auth{
+        Database: env.Database,
+        Username: env.Username,
+    },
+    GetPassword: func(ctx context.Context) (string, error) {
+        return passwordCache.Get(ctx)
+    },
+    ConnMaxLifetime: 10 * time.Minute,
+})
+```
+
+The client calls `GetPassword` for each new connection (TCP) or for each request (HTTP), and does not cache the result. The callback can run in more than one goroutine at the same time.
+
+A TCP connection sends the password only when it connects. The client does not authenticate a pooled connection again, so set `ConnMaxLifetime` to the longest time that a connection can stay open after a password change.
+
+An error or an empty password fails the connection or the request. `GetPassword` cannot be combined with `Auth.Password`, `GetJWT`, or `Cluster.Secret`.
+
 [Full Example](https://github.com/ClickHouse/clickhouse-go/blob/main/examples/clickhouse_api/auth.go)
 
 ## Connecting to multiple nodes {#connecting-to-multiple-nodes}

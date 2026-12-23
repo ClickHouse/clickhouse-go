@@ -86,15 +86,12 @@ func dial(ctx context.Context, addr string, num int, opt *Options) (*connect, er
 		}
 	)
 
-	auth := opt.Auth
-	if useJWTAuth(opt) {
-		jwt, err := opt.GetJWT(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get JWT: %w", err)
+	auth, err := nativeAuth(ctx, opt)
+	if err != nil {
+		if closeErr := conn.Close(); closeErr != nil {
+			logger.Debug("failed to close connection after credentials error", slog.Any("error", closeErr))
 		}
-
-		auth.Username = jwtAuthMarker
-		auth.Password = jwt
+		return nil, err
 	}
 
 	if err := connect.handshake(auth); err != nil {

@@ -41,6 +41,10 @@ var (
 	ErrClusterSecretNeedsNative      = errors.New("clickhouse: cluster secret is only supported with the native protocol")
 	ErrClusterSecretRequiresUsername = errors.New("clickhouse: cluster secret requires an explicit auth username so the impersonated user is never the implicit \"default\"")
 	ErrClusterSecretWithJWT          = errors.New("clickhouse: cluster secret cannot be combined with JWT authentication")
+	ErrClusterSecretWithGetPassword  = errors.New("clickhouse: cluster secret cannot be combined with GetPassword")
+	ErrGetPasswordWithPassword       = errors.New("clickhouse: GetPassword cannot be combined with Auth.Password; set only one of them")
+	ErrGetPasswordWithJWT            = errors.New("clickhouse: GetPassword cannot be combined with GetJWT; set only one of them")
+	ErrGetPasswordEmpty              = errors.New("clickhouse: GetPassword returned an empty password")
 	ErrFormatNativeUnsupported       = errors.New("clickhouse: QueryFormat and InsertFormat are only supported over the HTTP protocol, where the server converts every format; connect with Options{Protocol: clickhouse.HTTP} or an http:// DSN")
 	ErrHTTPRedirectNotAllowed        = errors.New("clickhouse: HTTP redirects are not allowed; configure the target endpoint directly")
 
