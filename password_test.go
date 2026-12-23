@@ -156,18 +156,7 @@ func TestApplyOptionsToRequestGetPassword(t *testing.T) {
 	})
 }
 
-// closeRecorder reports if the driver closed the connection.
-type closeRecorder struct {
-	net.Conn
-	closed bool
-}
-
-func (c *closeRecorder) Close() error {
-	c.closed = true
-	return c.Conn.Close()
-}
-
-func TestNativeDialGetPassword(t *testing.T) {
+func TestDialGetPassword(t *testing.T) {
 	t.Run("sends the password in the handshake", func(t *testing.T) {
 		client, server := net.Pipe()
 		t.Cleanup(func() { client.Close() })
@@ -215,16 +204,28 @@ func TestNativeDialGetPassword(t *testing.T) {
 		{name: "GetPassword empty", opts: Options{GetPassword: staticPassword("")}, want: ErrGetPasswordEmpty},
 		{name: "GetJWT error", opts: Options{GetJWT: failing}, want: wantErr},
 	} {
-		t.Run(tt.name+" closes the socket", func(t *testing.T) {
-			client, server := net.Pipe()
-			t.Cleanup(func() { server.Close() })
-			conn := &closeRecorder{Conn: client}
+		for _, protocol := range []Protocol{Native, HTTP} {
+			if protocol == HTTP && tt.opts.GetJWT != nil {
+				continue // HTTP uses GetJWT only with TLS
+			}
+			t.Run(tt.name+" does not dial over "+protocol.String(), func(t *testing.T) {
+				opts := tt.opts
+				opts.Protocol = protocol
+				opts.DialContext = func(context.Context, string) (net.Conn, error) {
+					t.Error("the driver must not dial")
+					return nil, errors.New("unexpected dial")
+				}
 
-			tt.opts.DialContext = func(context.Context, string) (net.Conn, error) { return conn, nil }
-			_, err := dial(context.Background(), "fake:9000", 1, tt.opts.setDefaults())
-			require.ErrorIs(t, err, tt.want)
-			assert.True(t, conn.closed)
-		})
+				conn, err := Open(&opts)
+				require.NoError(t, err)
+				t.Cleanup(func() { conn.Close() })
+				require.ErrorIs(t, conn.Ping(context.Background()), tt.want)
+
+				db := OpenDB(&opts)
+				t.Cleanup(func() { db.Close() })
+				require.ErrorIs(t, db.PingContext(context.Background()), tt.want)
+			})
+		}
 	}
 }
 

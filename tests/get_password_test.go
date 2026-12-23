@@ -3,9 +3,9 @@ package tests
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -57,27 +57,32 @@ func TestGetPasswordRotation(t *testing.T) {
 			require.NoError(t, conn.QueryRow(ctx, "SELECT currentUser()").Scan(&user))
 			require.Equal(t, username, user)
 		}
+		// On ClickHouse Cloud, a new connection can go to a replica that does not have the
+		// user change yet.
+		waitForLogin := func() {
+			t.Helper()
+			require.Eventually(t, func() bool { return conn.Ping(ctx) == nil }, 30*time.Second, 100*time.Millisecond)
+		}
 
-		requireUser()
+		waitForLogin()
 		callsAfterConnect := calls.Load()
 		requireUser()
 		if protocol == clickhouse.HTTP {
 			require.Greater(t, calls.Load(), callsAfterConnect, "HTTP must call GetPassword for each request")
 		} else {
-			require.Equal(t, int64(1), calls.Load(), "a pooled native connection must not call GetPassword")
+			require.Equal(t, callsAfterConnect, calls.Load(), "a pooled native connection must not call GetPassword")
 		}
 
 		require.NoError(t, admin.Exec(ctx, fmt.Sprintf("ALTER USER %s IDENTIFIED BY '%s'", username, second)))
 		password.Store(second)
 
-		// Hold the pooled connection, so the next query opens a new one. Each SELECT returns
-		// its own block, and together they do not fit in the block buffer of the client.
-		rows, err := conn.Query(ctx, "SELECT 1"+strings.Repeat(" UNION ALL SELECT 1", 19))
-		require.NoError(t, err)
-		t.Cleanup(func() { rows.Close() })
-		require.True(t, rows.Next())
+		// A failed query closes its connection, so the next query opens a new one. On HTTP,
+		// the query can also fail because a replica does not have the new password yet.
+		require.Error(t, conn.Exec(ctx, "SELECT throwIf(1)"))
+		require.Zero(t, conn.Stats().Idle)
 
 		callsBeforeNewConn := calls.Load()
+		waitForLogin()
 		requireUser()
 		require.Greater(t, calls.Load(), callsBeforeNewConn, "a new connection must call GetPassword")
 	})

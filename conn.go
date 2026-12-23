@@ -24,11 +24,13 @@ import (
 )
 
 func dial(ctx context.Context, addr string, num int, opt *Options) (*connect, error) {
-	var (
-		err  error
-		conn net.Conn
-	)
+	// Get the credentials first, so a callback error does not leave an open socket.
+	auth, err := nativeAuth(ctx, opt)
+	if err != nil {
+		return nil, err
+	}
 
+	var conn net.Conn
 	switch {
 	case opt.DialContext != nil:
 		conn, err = opt.DialContext(ctx, addr)
@@ -85,14 +87,6 @@ func dial(ctx context.Context, addr string, num int, opt *Options) (*connect, er
 			maxCompressionBuffer: opt.MaxCompressionBuffer,
 		}
 	)
-
-	auth, err := nativeAuth(ctx, opt)
-	if err != nil {
-		if closeErr := conn.Close(); closeErr != nil {
-			logger.Debug("failed to close connection after credentials error", slog.Any("error", closeErr))
-		}
-		return nil, err
-	}
 
 	if err := connect.handshake(auth); err != nil {
 		return nil, err

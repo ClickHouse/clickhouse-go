@@ -200,8 +200,8 @@ type Options struct {
 	// more than one goroutine at the same time. The driver does not cache the result.
 	// An error or an empty password fails the connection or the request.
 	//
-	// A Native connection sends the password only when it connects. The driver does not
-	// authenticate a pooled connection again before ConnMaxLifetime.
+	// A Native connection sends the password only when it connects. After a password change,
+	// an open connection stays in use until ConnMaxLifetime closes it.
 	//
 	// It cannot be combined with Auth.Password, GetJWT, or Cluster.Secret.
 	GetPassword GetPasswordFunc

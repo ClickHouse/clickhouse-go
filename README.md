@@ -448,11 +448,11 @@ conn, err := clickhouse.Open(&clickhouse.Options{
 })
 ```
 
-* Native: the driver calls `GetPassword` for each new connection. It does not authenticate a pooled connection again, so set `ConnMaxLifetime` to the longest time that a connection can stay open after a password change.
+* Native: the driver calls `GetPassword` for each new connection. It never authenticates an open connection again, so set `ConnMaxLifetime` to the longest time that a connection can stay in use after a password change.
 * HTTP: the driver calls `GetPassword` for each request.
 * The driver does not cache the password. Cache it in the callback if the source is slow. The callback can run in more than one goroutine at the same time.
 * An error or an empty password fails the connection or the request.
-* `GetPassword` cannot be combined with `Auth.Password`, `GetJWT`, or `Cluster.Secret`. `Open` returns an error.
+* `GetPassword` cannot be combined with `Auth.Password`, `GetJWT`, or `Cluster.Secret`. `Open` returns an error; with `OpenDB`, the first use of the `*sql.DB` returns it.
 
 ## Cluster interserver-secret authentication
 
