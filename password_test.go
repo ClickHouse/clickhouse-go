@@ -78,7 +78,6 @@ func TestApplyOptionsToRequestGetPassword(t *testing.T) {
 	for _, tt := range []struct {
 		name string
 		tls  *tls.Config
-		// sent returns the password that the request carries.
 		sent func(req *http.Request) string
 	}{
 		{
@@ -182,7 +181,6 @@ func TestDialGetPassword(t *testing.T) {
 			DialContext: func(context.Context, string) (net.Conn, error) { return client, nil },
 		}).setDefaults()
 
-		// The fake server does not answer, so the handshake fails.
 		_, err := dial(context.Background(), "fake:9000", 1, opts)
 		require.Error(t, err)
 		require.NotContains(t, err.Error(), "from-callback")
@@ -229,7 +227,6 @@ func TestDialGetPassword(t *testing.T) {
 	}
 }
 
-// readClientHello reads a client hello packet and returns its credentials.
 func readClientHello(r *chproto.Reader) (username, password string, err error) {
 	if _, err = r.ReadByte(); err != nil { // packet type
 		return "", "", err

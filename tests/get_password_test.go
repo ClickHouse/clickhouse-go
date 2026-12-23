@@ -12,7 +12,6 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2"
 )
 
-// TestGetPasswordRotation changes the password of a user while a client is open.
 func TestGetPasswordRotation(t *testing.T) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		env, err := GetTestEnvironment(testSet)

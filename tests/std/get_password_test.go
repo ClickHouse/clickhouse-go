@@ -13,7 +13,6 @@ import (
 	clickhouse_tests "github.com/ClickHouse/clickhouse-go/v2/tests"
 )
 
-// TestStdGetPasswordRotation changes the password of a user while a sql.DB is open.
 func TestStdGetPasswordRotation(t *testing.T) {
 	for name, protocol := range map[string]clickhouse.Protocol{"Native": clickhouse.Native, "HTTP": clickhouse.HTTP} {
 		t.Run(name, func(t *testing.T) {

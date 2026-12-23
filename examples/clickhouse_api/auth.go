@@ -44,7 +44,6 @@ func AuthGetPassword() error {
 			Database: env.Database,
 			Username: env.Username,
 		},
-		// Called for each new connection (Native) or for each request (HTTP).
 		GetPassword: func(ctx context.Context) (string, error) {
 			return env.Password, nil
 		},

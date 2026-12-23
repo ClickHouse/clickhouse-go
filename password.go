@@ -8,7 +8,6 @@ import (
 // GetPasswordFunc returns the password for Auth.Username. See Options.GetPassword.
 type GetPasswordFunc = func(ctx context.Context) (string, error)
 
-// password returns the result of GetPassword, or Auth.Password if GetPassword is not set.
 func (o *Options) password(ctx context.Context) (string, error) {
 	if o.GetPassword == nil {
 		return o.Auth.Password, nil
@@ -25,7 +24,6 @@ func (o *Options) password(ctx context.Context) (string, error) {
 	return password, nil
 }
 
-// nativeAuth returns the credentials for the handshake of a new native connection.
 func nativeAuth(ctx context.Context, opt *Options) (Auth, error) {
 	auth := opt.Auth
 	if useJWTAuth(opt) {
