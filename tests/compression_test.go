@@ -68,7 +68,7 @@ func CompressionTest(t *testing.T, level compress.Level, method clickhouse.Compr
 	})
 }
 
-// The block is above 1 MiB, so the client sends it as more than one compressed block.
+// The block has more than 256 MiB of data, the limit of the server for one compressed block.
 func TestCompressionLargeBlock(t *testing.T) {
 	methods := []clickhouse.CompressionMethod{
 		clickhouse.CompressionLZ4,
@@ -89,21 +89,21 @@ func TestCompressionLargeBlock(t *testing.T) {
 					  Col1 String
 				) Engine MergeTree() ORDER BY tuple()
 				`
-				defer func() {
-					conn.Exec(ctx, "DROP TABLE IF EXISTS test_compression_large_block")
-				}()
 				require.NoError(t, conn.Exec(ctx, ddl))
+				t.Cleanup(func() {
+					require.NoError(t, conn.Exec(ctx, "DROP TABLE IF EXISTS test_compression_large_block"))
+				})
 				batch, err := conn.PrepareBatch(ctx, "INSERT INTO test_compression_large_block")
 				require.NoError(t, err)
-				value := strings.Repeat("abcdefgh", 1024)
-				const rows = 384
+				value := strings.Repeat("abcdefgh", 131072) // 1 MiB
+				const rows = 260
 				for i := 0; i < rows; i++ {
 					require.NoError(t, batch.Append(value))
 				}
 				require.NoError(t, batch.Send())
 				var count, matching uint64
 				require.NoError(t, conn.QueryRow(ctx,
-					"SELECT count(), countIf(Col1 = ?) FROM test_compression_large_block", value,
+					"SELECT count(), countIf(Col1 = repeat('abcdefgh', 131072)) FROM test_compression_large_block",
 				).Scan(&count, &matching))
 				assert.Equal(t, uint64(rows), count)
 				assert.Equal(t, uint64(rows), matching)

@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"io"
 	"math/rand/v2"
+	"net"
+	"slices"
 	"testing"
 
 	"github.com/ClickHouse/ch-go/compress"
@@ -15,20 +17,13 @@ import (
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 )
 
-func randomBytes(n int) []byte {
-	r := rand.New(rand.NewPCG(1, 2))
-	data := make([]byte, n)
-	for i := range data {
-		data[i] = byte(r.Uint32())
-	}
-	return data
-}
-
-// decompressBlocks checks that every compressed block in data holds at most
-// maxCompressBlockSize bytes, and returns the decompressed data.
-func decompressBlocks(t *testing.T, data []byte) []byte {
+// requireBlocks checks that every compressed block in data holds at most
+// maxCompressBlockSize bytes, and that the blocks decompress to all bytes of want.
+func requireBlocks(t *testing.T, data []byte, want io.Reader) {
 	t.Helper()
-	var total int
+	r := compress.NewReader(bytes.NewReader(data))
+	got := make([]byte, maxCompressBlockSize)
+	expected := make([]byte, maxCompressBlockSize)
 	for b := data; len(b) > 0; {
 		// Checksum (16 bytes), method (1 byte), compressed size including
 		// the method and both sizes (4 bytes), uncompressed size (4 bytes).
@@ -37,43 +32,62 @@ func decompressBlocks(t *testing.T, data []byte) []byte {
 		require.LessOrEqual(t, blockSize, len(b))
 		dataSize := int(binary.LittleEndian.Uint32(b[21:]))
 		require.LessOrEqual(t, dataSize, maxCompressBlockSize)
-		total += dataSize
+		_, err := io.ReadFull(r, got[:dataSize])
+		require.NoError(t, err)
+		_, err = io.ReadFull(want, expected[:dataSize])
+		require.NoError(t, err)
+		require.True(t, bytes.Equal(expected[:dataSize], got[:dataSize]))
 		b = b[blockSize:]
 	}
-	out := make([]byte, total)
-	_, err := io.ReadFull(compress.NewReader(bytes.NewReader(data)), out)
-	require.NoError(t, err)
-	return out
+	n, err := want.Read(expected[:1])
+	require.Equal(t, 0, n)
+	require.ErrorIs(t, err, io.EOF)
 }
 
 func TestCompressBufferBlockSize(t *testing.T) {
-	data := randomBytes(2*maxCompressBlockSize + 100)
+	// The server rejects a compressed block of more than 256 MiB of data.
+	const size = 260*1024*1024 + 100
+	seed := [32]byte{1}
 
 	for _, method := range []CompressionMethod{CompressionLZ4, CompressionLZ4HC, CompressionZSTD} {
 		t.Run(method.String(), func(t *testing.T) {
+			conn, server := net.Pipe()
+			t.Cleanup(func() { require.NoError(t, server.Close()) })
 			c := &connect{
+				conn:        conn,
 				compression: method,
 				compressor:  compress.NewWriter(compress.LevelZero, compress.Method(method)),
 				buffer:      new(chproto.Buffer),
 			}
-			c.buffer.PutString("test")
-			start := len(c.buffer.Buf)
-			prefix := append([]byte(nil), c.buffer.Buf...)
-			c.buffer.PutRaw(data)
+			t.Cleanup(func() { require.NoError(t, c.close()) })
 
-			require.NoError(t, c.compressBuffer(start))
-			require.Equal(t, prefix, c.buffer.Buf[:start])
-			require.Equal(t, data, decompressBlocks(t, c.buffer.Buf[start:]))
+			// The next calls use the buffers of the first call.
+			// A call with more than one block swaps buffer.Buf and compressed.
+			for _, n := range []int{size, 3*maxCompressBlockSize + 1, maxCompressBlockSize} {
+				c.buffer.Reset()
+				c.buffer.PutString("test")
+				start := len(c.buffer.Buf)
+				prefix := slices.Clone(c.buffer.Buf)
+				c.buffer.Buf = append(c.buffer.Buf, make([]byte, n)...)
+				_, err := rand.NewChaCha8(seed).Read(c.buffer.Buf[start:])
+				require.NoError(t, err)
+
+				require.NoError(t, c.compressBuffer(start))
+				require.Equal(t, prefix, c.buffer.Buf[:start])
+				requireBlocks(t, c.buffer.Buf[start:], io.LimitReader(rand.NewChaCha8(seed), int64(n)))
+			}
 		})
 	}
 }
 
 func TestWriteDataBlockSize(t *testing.T) {
+	value := make([]byte, maxCompressBlockSize)
+	_, err := rand.NewChaCha8([32]byte{1}).Read(value)
+	require.NoError(t, err)
 	block := proto.NewBlock()
 	require.NoError(t, block.AddColumn("s", column.Type("String")))
-	value := string(randomBytes(maxCompressBlockSize))
 	for i := 0; i < 3; i++ {
-		require.NoError(t, block.Append(value))
+		require.NoError(t, block.Append(string(value)))
 	}
 	var want chproto.Buffer
 	require.NoError(t, block.Encode(&want, ClientTCPProtocolVersion))
@@ -87,7 +101,15 @@ func TestWriteDataBlockSize(t *testing.T) {
 				encodeRevision:  ClientTCPProtocolVersion,
 			}
 			require.NoError(t, h.writeData(block))
-			require.Equal(t, want.Buf, decompressBlocks(t, h.buffer.Buf))
+			requireBlocks(t, h.buffer.Buf, bytes.NewReader(want.Buf))
+
+			h.freeBuffer()
+			require.Empty(t, h.buffer.Buf)
+			require.Nil(t, h.blockCompressor.Data)
+			require.Nil(t, h.compressed)
+
+			require.NoError(t, h.writeData(block))
+			requireBlocks(t, h.buffer.Buf, bytes.NewReader(want.Buf))
 		})
 	}
 }

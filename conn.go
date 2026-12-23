@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -132,7 +133,7 @@ type connect struct {
 	compression          CompressionMethod
 	connectedAt          time.Time
 	compressor           *compress.Writer
-	compressed           []byte
+	compressed           []byte // the spare buffer of compressBlocks
 	readTimeout          time.Duration
 	blockBufferSize      uint8
 	maxCompressionBuffer int
@@ -251,6 +252,7 @@ func (c *connect) close() error {
 
 	c.buffer = nil
 	c.compressor = nil
+	c.compressed = nil
 
 	c.readerMutex.Lock()
 	c.reader = nil
@@ -284,34 +286,45 @@ func (c *connect) exception() error {
 	return &e
 }
 
-// maxCompressBlockSize is the maximum uncompressed size of a compressed block sent to the server,
-// the default `max_compress_block_size` that `clickhouse-client` also uses.
-// The server rejects a block above 256 MiB uncompressed.
+// maxCompressBlockSize is the maximum uncompressed size of a compressed block sent to the server.
+// `clickhouse-client` sends blocks of the same size. The server rejects a block above 256 MiB uncompressed.
 const maxCompressBlockSize = 1024 * 1024
 
-// compressBlocks appends data to dst as compressed blocks of at most maxCompressBlockSize bytes each.
-func compressBlocks(w *compress.Writer, dst, data []byte) ([]byte, error) {
-	for {
+// compressBlocks replaces buf[start:] with compressed blocks of at most maxCompressBlockSize bytes of data each.
+// Data of more than one block goes into spare, and the old buf becomes the new spare.
+func compressBlocks(w *compress.Writer, buf []byte, start int, spare []byte) (newBuf, newSpare []byte, err error) {
+	data := buf[start:]
+	if len(data) <= maxCompressBlockSize {
+		if err := w.Compress(data); err != nil {
+			return buf, spare, err
+		}
+		return append(buf[:start], w.Data...), spare, nil
+	}
+
+	blocks := (len(data) + maxCompressBlockSize - 1) / maxCompressBlockSize
+	out := append(spare[:0], buf[:start]...)
+	for i := 0; len(data) > 0; i++ {
 		n := min(len(data), maxCompressBlockSize)
 		if err := w.Compress(data[:n]); err != nil {
-			return dst, err
+			return buf, spare, err
 		}
-		dst = append(dst, w.Data...)
+		if i == 0 {
+			// Estimate the size of all blocks from the first one.
+			out = slices.Grow(out, len(w.Data)*blocks)
+		}
+		out = append(out, w.Data...)
 		data = data[n:]
-		if len(data) == 0 {
-			return dst, nil
-		}
 	}
+	return out, buf, nil
 }
 
 func (c *connect) compressBuffer(start int) error {
 	if c.compression != CompressionNone && len(c.buffer.Buf) > 0 {
-		compressed, err := compressBlocks(c.compressor, c.compressed[:0], c.buffer.Buf[start:])
+		buf, spare, err := compressBlocks(c.compressor, c.buffer.Buf, start, c.compressed)
 		if err != nil {
 			return fmt.Errorf("compress: %w", err)
 		}
-		c.compressed = compressed
-		c.buffer.Buf = append(c.buffer.Buf[:start], compressed...)
+		c.buffer.Buf, c.compressed = buf, spare
 	}
 	return nil
 }
