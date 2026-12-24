@@ -347,16 +347,6 @@ func TestEmptyDatabaseConfig(t *testing.T) {
 	require.NoError(t, err)
 	defer conn.Close()
 
-	// Setup
-	err = conn.Exec(context.Background(), `DROP DATABASE IF EXISTS "default"`)
-	require.NoError(t, err)
-
-	defer func() {
-		// Tear down
-		err = conn.Exec(context.Background(), `CREATE DATABASE "default"`)
-		require.NoError(t, err)
-	}()
-
 	anotherConn, err := GetConnectionWithOptions(options)
 	require.NoError(t, err)
 	defer anotherConn.Close()

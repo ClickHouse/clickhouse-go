@@ -336,25 +336,15 @@ func TestEmptyDatabaseConfig(t *testing.T) {
 		}
 	}
 
-	setupConn, err := sql.Open("clickhouse", dsns["Native"])
-	require.NoError(t, err)
-
-	// Setup
-	_, err = setupConn.ExecContext(context.Background(), `DROP DATABASE IF EXISTS "default"`)
-	require.NoError(t, err)
-
 	for name, dsn := range dsns {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := sql.Open("clickhouse", dsn)
 			require.NoError(t, err)
+			defer conn.Close()
 			err = conn.Ping()
 			require.NoError(t, err)
 		})
 	}
-
-	// Tear down
-	_, err = setupConn.ExecContext(context.Background(), `CREATE DATABASE "default"`)
-	require.NoError(t, err)
 }
 
 func TestHTTPProxy(t *testing.T) {
