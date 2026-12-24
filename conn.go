@@ -240,13 +240,6 @@ func (c *connect) isClosed() bool {
 	return c.closed
 }
 
-func (c *connect) setClosed() {
-	c.closeMutex.Lock()
-	defer c.closeMutex.Unlock()
-
-	c.closed = true
-}
-
 func (c *connect) close() error {
 	c.closeMutex.Lock()
 	if c.closed {
@@ -381,6 +374,8 @@ func (c *connect) sendData(block *proto.Block, name string) error {
 	}
 
 	if err := c.flush(); err != nil {
+		// Close the transport before returning; marking it closed would prevent pool cleanup.
+		defer func() { _ = c.close() }()
 		var opErr *net.OpError
 		isOpErr := errors.As(err, &opErr)
 
@@ -390,7 +385,6 @@ func (c *connect) sendData(block *proto.Block, name string) error {
 				slog.Any("error", err),
 				slog.Int("block_columns", len(block.Columns)),
 				slog.Int("block_rows", block.Rows()))
-			c.setClosed()
 			return fmt.Errorf("send data: connection broken (EPIPE) to %s (conn_id=%d, block_cols=%d, block_rows=%d): %w",
 				c.conn.RemoteAddr(), c.id, len(block.Columns), block.Rows(), err)
 		case errors.Is(err, io.EOF):
@@ -398,7 +392,6 @@ func (c *connect) sendData(block *proto.Block, name string) error {
 				slog.Any("error", err),
 				slog.Int("block_columns", len(block.Columns)),
 				slog.Int("block_rows", block.Rows()))
-			c.setClosed()
 			return fmt.Errorf("send data: unexpected EOF to %s (conn_id=%d, block_cols=%d, block_rows=%d): %w",
 				c.conn.RemoteAddr(), c.id, len(block.Columns), block.Rows(), err)
 		case isOpErr:
@@ -407,7 +400,6 @@ func (c *connect) sendData(block *proto.Block, name string) error {
 				slog.Any("error", err),
 				slog.Int("block_columns", len(block.Columns)),
 				slog.Int("block_rows", block.Rows()))
-			c.setClosed()
 			return fmt.Errorf("send data: write error to %s (conn_id=%d, block_cols=%d, block_rows=%d): %w",
 				c.conn.RemoteAddr(), c.id, len(block.Columns), block.Rows(), err)
 		default:
@@ -415,7 +407,6 @@ func (c *connect) sendData(block *proto.Block, name string) error {
 				slog.Any("error", err),
 				slog.Int("block_columns", len(block.Columns)),
 				slog.Int("block_rows", block.Rows()))
-			c.setClosed()
 			return fmt.Errorf("send data: write error to %s (conn_id=%d, block_cols=%d, block_rows=%d): %w",
 				c.conn.RemoteAddr(), c.id, len(block.Columns), block.Rows(), err)
 		}
