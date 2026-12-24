@@ -74,6 +74,9 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 	var indexFound bool
 	var valueFound bool
 	var valueIndex = 0
+	// laterIndexed records whether the second member has a number; every
+	// member after the first must match it, as the server requires.
+	var laterIndexed bool
 
 	for c := 0; c < len(src); c++ {
 		token := src[c]
@@ -130,6 +133,14 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 			if !valueFound {
 				return
 			}
+			// the server rejects members after the first that mix the
+			// 'name' = number form with the bare 'name' form
+			if len(indexes) == 1 {
+				laterIndexed = indexFound
+			} else if len(indexes) > 1 && indexFound != laterIndexed {
+				return
+			}
+
 			// if no index was found for current value, increment the value index
 			// e.g. Enum8('a','b') is equivalent to Enum8('a'=1,'b'=2)
 			// or Enum8('a'=3,'b') is equivalent to Enum8('a'=3,'b'=4)
