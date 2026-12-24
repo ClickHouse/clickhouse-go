@@ -178,7 +178,7 @@ func isNilParamValue(v any) bool {
 	if v == nil {
 		return true
 	}
-	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Ptr {
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer {
 		return rv.IsNil()
 	}
 	return false

@@ -35,7 +35,7 @@ func (col *Nullable) parse(t Type, sc *ServerContext) (_ *Nullable, err error) {
 	switch base := col.base.ScanType(); {
 	case base == nil:
 		col.scanType = reflect.TypeOf(nil)
-	case base.Kind() == reflect.Ptr:
+	case base.Kind() == reflect.Pointer:
 		col.scanType = base
 	default:
 		col.scanType = reflect.New(base).Type()
