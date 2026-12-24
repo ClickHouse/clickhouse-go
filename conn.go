@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -133,6 +134,7 @@ type connect struct {
 	compression          CompressionMethod
 	connectedAt          time.Time
 	compressor           *compress.Writer
+	compressed           []byte // the spare buffer of compressBlocks
 	readTimeout          time.Duration
 	blockBufferSize      uint8
 	maxCompressionBuffer int
@@ -260,6 +262,7 @@ func (c *connect) close() error {
 
 	c.buffer = nil
 	c.compressor = nil
+	c.compressed = nil
 
 	c.readerMutex.Lock()
 	c.reader = nil
@@ -293,13 +296,45 @@ func (c *connect) exception() error {
 	return &e
 }
 
+// maxCompressBlockSize is the maximum uncompressed size of a compressed block sent to the server.
+// `clickhouse-client` sends blocks of the same size. The server rejects a block above 256 MiB uncompressed.
+const maxCompressBlockSize = 1024 * 1024
+
+// compressBlocks replaces buf[start:] with compressed blocks of at most maxCompressBlockSize bytes of data each.
+// Data of more than one block goes into spare, and the old buf becomes the new spare.
+func compressBlocks(w *compress.Writer, buf []byte, start int, spare []byte) (newBuf, newSpare []byte, err error) {
+	data := buf[start:]
+	if len(data) <= maxCompressBlockSize {
+		if err := w.Compress(data); err != nil {
+			return buf, spare, err
+		}
+		return append(buf[:start], w.Data...), spare, nil
+	}
+
+	blocks := (len(data) + maxCompressBlockSize - 1) / maxCompressBlockSize
+	out := append(spare[:0], buf[:start]...)
+	for i := 0; len(data) > 0; i++ {
+		n := min(len(data), maxCompressBlockSize)
+		if err := w.Compress(data[:n]); err != nil {
+			return buf, spare, err
+		}
+		if i == 0 {
+			// Estimate the size of all blocks from the first one.
+			out = slices.Grow(out, len(w.Data)*blocks)
+		}
+		out = append(out, w.Data...)
+		data = data[n:]
+	}
+	return out, buf, nil
+}
+
 func (c *connect) compressBuffer(start int) error {
 	if c.compression != CompressionNone && len(c.buffer.Buf) > 0 {
-		data := c.buffer.Buf[start:]
-		if err := c.compressor.Compress(data); err != nil {
+		buf, spare, err := compressBlocks(c.compressor, c.buffer.Buf, start, c.compressed)
+		if err != nil {
 			return fmt.Errorf("compress: %w", err)
 		}
-		c.buffer.Buf = append(c.buffer.Buf[:start], c.compressor.Data...)
+		c.buffer.Buf, c.compressed = buf, spare
 	}
 	return nil
 }
@@ -455,6 +490,7 @@ func (c *connect) readData(ctx context.Context, packet byte, compressible bool) 
 func (c *connect) freeBuffer() {
 	c.buffer = new(chproto.Buffer)
 	c.compressor.Data = nil
+	c.compressed = nil
 }
 
 func (c *connect) flush() error {

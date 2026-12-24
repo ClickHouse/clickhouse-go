@@ -337,6 +337,7 @@ type httpConnect struct {
 	buffer          *chproto.Buffer
 	compression     CompressionMethod
 	blockCompressor *compress.Writer
+	compressed      []byte // the spare buffer of compressBlocks
 	compressionPool Pool[HTTPReaderWriter]
 	blockBufferSize uint8
 	handshake       proto.ServerHandshake
@@ -386,6 +387,9 @@ func (h *httpConnect) setReleased(released bool) {
 }
 
 func (h *httpConnect) freeBuffer() {
+	h.buffer = new(chproto.Buffer)
+	h.blockCompressor.Data = nil
+	h.compressed = nil
 }
 
 func (h *httpConnect) healthCheck() error {
@@ -547,11 +551,11 @@ func (h *httpConnect) writeData(block *proto.Block) error {
 	}
 	if h.compression == CompressionLZ4 || h.compression == CompressionZSTD {
 		// Performing compression. Supported and requires
-		data := h.buffer.Buf[start:]
-		if err := h.blockCompressor.Compress(data); err != nil {
+		buf, spare, err := compressBlocks(h.blockCompressor, h.buffer.Buf, start, h.compressed)
+		if err != nil {
 			return fmt.Errorf("compress: %w", err)
 		}
-		h.buffer.Buf = append(h.buffer.Buf[:start], h.blockCompressor.Data...)
+		h.buffer.Buf, h.compressed = buf, spare
 	}
 	return nil
 }
