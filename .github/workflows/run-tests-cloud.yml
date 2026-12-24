@@ -117,7 +117,7 @@ jobs:
     # A failure posts a message. The first pass after a failure posts a recovery message.
     # A run on a pull request does not post: its author sees the result on the pull request.
     needs: test
-    if: always() && github.event_name != 'pull_request'
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       # Read the results of the test jobs of earlier runs and attempts.
