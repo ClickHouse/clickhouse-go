@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"fmt"
+	"math"
 	"net"
 	"reflect"
 	"strings"
@@ -169,6 +170,14 @@ func setJSONFieldValue(field reflect.Value, value reflect.Value) error {
 	}
 
 	if value.CanConvert(field.Type()) {
+		if !numericValueFits(value, field.Type()) {
+			return &ColumnConverterError{
+				Op:   "ScanRow",
+				To:   fmt.Sprintf("%T", field.Interface()),
+				From: value.Type().String(),
+				Hint: fmt.Sprintf("value %v does not fit in %s", value.Interface(), field.Type()),
+			}
+		}
 		field.Set(value.Convert(field.Type()))
 		return nil
 	}
@@ -188,6 +197,62 @@ func setJSONFieldValue(field reflect.Value, value reflect.Value) error {
 		From: value.Type().String(),
 	}
 
+}
+
+func numericValueFits(value reflect.Value, target reflect.Type) bool {
+	switch target.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		bits := target.Bits()
+		switch value.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			x := value.Int()
+			if bits == 64 {
+				return true
+			}
+			min := -(int64(1) << (bits - 1))
+			max := (int64(1) << (bits - 1)) - 1
+			return x >= min && x <= max
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			x := value.Uint()
+			if bits == 64 {
+				return x <= math.MaxInt64
+			}
+			return x <= (uint64(1)<<(bits-1))-1
+		case reflect.Float32, reflect.Float64:
+			f := value.Float()
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return false
+			}
+			limit := math.Ldexp(1, bits-1)
+			return f >= -limit && f < limit
+		}
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+		bits := target.Bits()
+		switch value.Kind() {
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			x := value.Int()
+			if x < 0 {
+				return false
+			}
+			if bits == 64 {
+				return true
+			}
+			return uint64(x) <= (uint64(1)<<bits)-1
+		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
+			x := value.Uint()
+			if bits == 64 {
+				return true
+			}
+			return x <= (uint64(1)<<bits)-1
+		case reflect.Float32, reflect.Float64:
+			f := value.Float()
+			if math.IsNaN(f) || math.IsInf(f, 0) {
+				return false
+			}
+			return f >= 0 && f < math.Ldexp(1, bits)
+		}
+	}
+	return true
 }
 
 func getStructFieldValue(field reflect.Value, name string) (reflect.Value, bool) {
