@@ -119,7 +119,7 @@ func (o *JSON) NestedMap() map[string]any {
 
 // MarshalJSON implements the json.Marshaler interface
 func (o *JSON) MarshalJSON() ([]byte, error) {
-	return json.Marshal(o.NestedMap())
+	return json.Marshal(jsonSafeForMarshal(o.NestedMap()))
 }
 
 // Scan implements the sql.Scanner interface
