@@ -718,6 +718,83 @@ func TestJSONAppendFallbackNoDoubleWrite(t *testing.T) {
 // The previous code had unreachable single-value type-switch cases (string,
 // []byte routed to appendString which only accepts slices). Callers wanting
 // a single-row insert should use AppendRow.
+func TestJSONParseQuotedPaths(t *testing.T) {
+	sc := &ServerContext{}
+
+	tests := []struct {
+		name           string
+		chType         string
+		wantTypedPaths []string
+		wantSkipPaths  []string
+		wantErr        bool
+	}{
+		{
+			name:           "whole-path double quotes",
+			chType:         `JSON("a" Int64)`,
+			wantTypedPaths: []string{"a"},
+		},
+		{
+			name:           "dotted path with double-quoted segment",
+			chType:         `JSON(a."b" Int64)`,
+			wantTypedPaths: []string{"a.b"},
+		},
+		{
+			name:           "dotted path with backtick-quoted segment",
+			chType:         "JSON(a.`b` Int64)",
+			wantTypedPaths: []string{"a.b"},
+		},
+		{
+			name:          "SKIP path with double-quoted dotted segment",
+			chType:        `JSON(SKIP a."b")`,
+			wantSkipPaths: []string{"a.b"},
+		},
+		{
+			name:           "SKIP whole path in double quotes",
+			chType:         `JSON(SKIP "x", b Int64)`,
+			wantTypedPaths: []string{"b"},
+			wantSkipPaths:  []string{"x"},
+		},
+		{
+			name:           "comma inside whole-quoted typed path",
+			chType:         `JSON("a,b" Int64)`,
+			wantTypedPaths: []string{"a,b"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			col, err := (&JSON{name: "test"}).parse(Type(tt.chType), sc)
+			if tt.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantTypedPaths, col.typedPaths)
+			assert.Equal(t, tt.wantSkipPaths, col.skipPaths)
+
+			for _, path := range tt.wantTypedPaths {
+				assert.True(t, col.hasTypedPath(path), "expected typed path %q", path)
+			}
+			for _, path := range tt.wantSkipPaths {
+				assert.True(t, col.hasSkipPath(path), "expected skip path %q", path)
+			}
+		})
+	}
+}
+
+func TestJSONParseQuotedTypedPathAppendRow(t *testing.T) {
+	sc := &ServerContext{}
+	col, err := (&JSON{name: "test"}).parse(Type(`JSON("a" Int64)`), sc)
+	require.NoError(t, err)
+
+	obj := chcol.NewJSON()
+	obj.SetValueAtPath("a", int64(5))
+	require.NoError(t, col.AppendRow(obj))
+	require.Equal(t, 1, col.Rows())
+	require.True(t, col.hasTypedPath("a"))
+	assert.Equal(t, int64(5), col.typedColumns[0].Row(0, false))
+}
+
 func TestJSONAppendRejectsNonSlice(t *testing.T) {
 	tests := []struct {
 		name string
