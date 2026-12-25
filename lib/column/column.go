@@ -14,6 +14,21 @@ var colUnEscape = strings.NewReplacer("\\`", "`", "\\\\", "\\")
 
 type Type string
 
+// maxCountAllocHint caps the capacity that a count read from the stream may
+// reserve up front. The count is untrusted: a broken or hostile reply can say
+// 2^40, and reserving that much stops the process before the first entry is
+// read. Past the cap, slices grow as entries are actually read.
+const maxCountAllocHint = 1024
+
+// countAllocHint returns the capacity to reserve for n entries read from the
+// stream: n, or maxCountAllocHint if n is larger.
+func countAllocHint(n uint64) int {
+	if n > maxCountAllocHint {
+		return maxCountAllocHint
+	}
+	return int(n)
+}
+
 func (t Type) params() string {
 	switch start, end := strings.Index(string(t), "("), strings.LastIndex(string(t), ")"); {
 	case len(t) == 0, start <= 0, end <= 0, end < start:
