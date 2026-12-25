@@ -1390,3 +1390,84 @@ func TestBindDuration_Time64Precision(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "SELECT map('a', '00:00:01.123')", q)
 }
+
+// TestBindInsertFormatData checks that placeholders are bound only before the
+// inline data of INSERT ... FORMAT <name>: the server stores the data as
+// written (#2299).
+func TestBindInsertFormatData(t *testing.T) {
+	const ins = "INSERT INTO t SETTINGS insert_deduplication_token = "
+	for _, tc := range []struct {
+		name  string
+		query string
+		args  []any
+		want  string
+	}{
+		{"named", ins + "@t FORMAT TSV\ntsv\tbob@t.example\n", []any{Named("t", "tok1")},
+			ins + "'tok1' FORMAT TSV\ntsv\tbob@t.example\n"},
+		{"named_csv", ins + "@t FORMAT CSV\ncsv,bob@t.example\n", []any{Named("t", "tok2")},
+			ins + "'tok2' FORMAT CSV\ncsv,bob@t.example\n"},
+		{"named_unbound_in_data", ins + "@t FORMAT TSV\nunbound\tbob@example.com\n", []any{Named("t", "tok5")},
+			ins + "'tok5' FORMAT TSV\nunbound\tbob@example.com\n"},
+		{"numeric", ins + "$1 FORMAT TSV\nnumeric\tprice $1\n", []any{"tok3"},
+			ins + "'tok3' FORMAT TSV\nnumeric\tprice $1\n"},
+		{"positional", ins + "? FORMAT TSV\npositional\twhat?\n", []any{"tok6"},
+			ins + "'tok6' FORMAT TSV\npositional\twhat?\n"},
+		{"positional_numeric_in_data", ins + "? FORMAT TSV\nx\t$1\n", []any{"tok"},
+			ins + "'tok' FORMAT TSV\nx\t$1\n"},
+		{"quote_in_data", ins + "@t FORMAT TSV\nit's\t@t\n", []any{Named("t", "tok")},
+			ins + "'tok' FORMAT TSV\nit's\t@t\n"},
+		{"lower_case_and_columns", "insert into t (a, b) settings x = @t format TabSeparated\n@t\t?\n", []any{Named("t", 1)},
+			"insert into t (a, b) settings x = 1 format TabSeparated\n@t\t?\n"},
+		{"quoted_format_name", ins + "@t FORMAT \"TSV\"\n@t\n", []any{Named("t", "tok")},
+			ins + "'tok' FORMAT \"TSV\"\n@t\n"},
+		{"comments", "/* @c */ INSERT /* FORMAT x */ INTO t -- FORMAT y\n SETTINGS s = @t FORMAT /* c */ TSV\n@t\n", []any{Named("t", 1)},
+			"/* @c */ INSERT /* FORMAT x */ INTO t -- FORMAT y\n SETTINGS s = 1 FORMAT /* c */ TSV\n@t\n"},
+		{"table_named_format", "INSERT INTO format SETTINGS s = @t FORMAT TSV\n@t\n", []any{Named("t", 1)},
+			"INSERT INTO format SETTINGS s = 1 FORMAT TSV\n@t\n"},
+		{"db_table_named_format", "INSERT INTO TABLE db.format FORMAT TSV\n@t\n", []any{Named("t", 1)},
+			"INSERT INTO TABLE db.format FORMAT TSV\n@t\n"},
+		{"table_function", "INSERT INTO FUNCTION file(@f, 'TSV') FORMAT TSV\n@f\n", []any{Named("f", "x.tsv")},
+			"INSERT INTO FUNCTION file('x.tsv', 'TSV') FORMAT TSV\n@f\n"},
+		{"table_named_into", "INSERT INTO into FORMAT TSV\n@t\n", []any{Named("t", 1)},
+			"INSERT INTO into FORMAT TSV\n@t\n"},
+		{"db_named_table", "INSERT INTO table.select FORMAT TSV\n@t\n", []any{Named("t", 1)},
+			"INSERT INTO table.select FORMAT TSV\n@t\n"},
+		{"setting_value_at_table", "INSERT INTO t SETTINGS s = @table FORMAT TSV\n@table\n", []any{Named("table", 1)},
+			"INSERT INTO t SETTINGS s = 1 FORMAT TSV\n@table\n"},
+		{"setting_values_after_comma", "INSERT INTO t SETTINGS a = into, b = @function FORMAT TSV\n@function\n", []any{Named("function", 1)},
+			"INSERT INTO t SETTINGS a = into, b = 1 FORMAT TSV\n@function\n"},
+		{"table_function_keywords", "INSERT INTO TABLE FUNCTION file(@f, 'TSV') FORMAT TSV\n@f\n", []any{Named("f", "x.tsv")},
+			"INSERT INTO TABLE FUNCTION file('x.tsv', 'TSV') FORMAT TSV\n@f\n"},
+		// Not inline FORMAT data: bound in full as before.
+		{"values_keyword", "INSERT INTO t VALUES (@a, 'FORMAT') FORMAT TSV @a", []any{Named("a", 1)},
+			"INSERT INTO t VALUES (1, 'FORMAT') FORMAT TSV 1"},
+		{"values_format", "INSERT INTO t FORMAT Values (@a)", []any{Named("a", 1)},
+			"INSERT INTO t FORMAT Values (1)"},
+		{"table_named_values", "INSERT INTO values FORMAT TSV\n@a\n", []any{Named("a", 1)},
+			"INSERT INTO values FORMAT TSV\n@a\n"},
+		{"insert_select", "INSERT INTO t SELECT @a AS format FROM s", []any{Named("a", 1)},
+			"INSERT INTO t SELECT 1 AS format FROM s"},
+		{"insert_select_db_table", "INSERT INTO db.table SELECT @a AS format FROM s WHERE x = @b", []any{Named("a", 1), Named("b", 2)},
+			"INSERT INTO db.table SELECT 1 AS format FROM s WHERE x = 2"},
+		{"insert_select_table_named_into", "INSERT INTO into SELECT @a AS format FROM s WHERE x = @b", []any{Named("a", 1), Named("b", 2)},
+			"INSERT INTO into SELECT 1 AS format FROM s WHERE x = 2"},
+		{"insert_table_keyword_select", "INSERT INTO TABLE t SELECT @a AS format FROM s WHERE x = @b", []any{Named("a", 1), Named("b", 2)},
+			"INSERT INTO TABLE t SELECT 1 AS format FROM s WHERE x = 2"},
+		{"select_format", "SELECT @a FORMAT TSV", []any{Named("a", 1)},
+			"SELECT 1 FORMAT TSV"},
+		{"setting_value_format", "INSERT INTO t SETTINGS s = format, x = @a VALUES (@a)", []any{Named("a", 1)},
+			"INSERT INTO t SETTINGS s = format, x = 1 VALUES (1)"},
+		{"no_data", "INSERT INTO t SETTINGS s = @a FORMAT TSV", []any{Named("a", 1)},
+			"INSERT INTO t SETTINGS s = 1 FORMAT TSV"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := bind(time.UTC, tc.query, tc.args...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+	t.Run("unbound_before_data", func(t *testing.T) {
+		_, err := bind(time.UTC, ins+"@x FORMAT TSV\n@t\n", Named("t", 1))
+		require.ErrorContains(t, err, `"@x"`)
+	})
+}
