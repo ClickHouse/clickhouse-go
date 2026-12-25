@@ -353,19 +353,19 @@ func GetTestEnvironment(testSet string) (ClickHouseTestEnvironment, error) {
 func GetExternalTestEnvironment(testSet string) (ClickHouseTestEnvironment, error) {
 	port, err := strconv.Atoi(GetEnv("CLICKHOUSE_PORT", "9000"))
 	if err != nil {
-		return ClickHouseTestEnvironment{}, nil
+		return ClickHouseTestEnvironment{}, fmt.Errorf("CLICKHOUSE_PORT: %w", err)
 	}
 	httpPort, err := strconv.Atoi(GetEnv("CLICKHOUSE_HTTP_PORT", "8123"))
 	if err != nil {
-		return ClickHouseTestEnvironment{}, nil
+		return ClickHouseTestEnvironment{}, fmt.Errorf("CLICKHOUSE_HTTP_PORT: %w", err)
 	}
 	sslPort, err := strconv.Atoi(GetEnv("CLICKHOUSE_SSL_PORT", "9440"))
 	if err != nil {
-		return ClickHouseTestEnvironment{}, nil
+		return ClickHouseTestEnvironment{}, fmt.Errorf("CLICKHOUSE_SSL_PORT: %w", err)
 	}
 	httpsPort, err := strconv.Atoi(GetEnv("CLICKHOUSE_HTTPS_PORT", "8443"))
 	if err != nil {
-		return ClickHouseTestEnvironment{}, nil
+		return ClickHouseTestEnvironment{}, fmt.Errorf("CLICKHOUSE_HTTPS_PORT: %w", err)
 	}
 	env := ClickHouseTestEnvironment{
 		Port:      port,
