@@ -88,8 +88,11 @@ jobs:
           CLICKHOUSE_JWT: ${{ secrets.INTEGRATIONS_TEAM_TESTS_CLOUD_JWT_DESERT_VM_43_PROD }}
           TESTCONTAINERS_RYUK_DISABLED: "true"
           GOTOOLCHAIN: "local"
+        # Most of the test time is spent waiting for the round trips to the service. So the tests
+        # of the slowest packages run in several go test processes at the same time (the groups
+        # of CLICKHOUSE_TEST_SHARDS in the Makefile). Each process has its own run database.
         run: |
-          CLICKHOUSE_DIAL_TIMEOUT=20 CLICKHOUSE_TEST_TIMEOUT=1800s CLICKHOUSE_QUORUM_INSERT=2 make test
+          CLICKHOUSE_DIAL_TIMEOUT=20 CLICKHOUSE_TEST_TIMEOUT=1800s CLICKHOUSE_QUORUM_INSERT=2 make test-shards
 
   remove-label:
     # Lets a maintainer run the Cloud tests again by adding the label again.
