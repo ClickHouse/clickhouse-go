@@ -312,7 +312,8 @@ func compressBlocks(w *compress.Writer, buf []byte, start int, spare []byte) (ne
 	}
 
 	blocks := (len(data) + maxCompressBlockSize - 1) / maxCompressBlockSize
-	out := append(spare[:0], buf[:start]...)
+	out := spare[:0]
+	out = append(out, buf[:start]...)
 	for i := 0; len(data) > 0; i++ {
 		n := min(len(data), maxCompressBlockSize)
 		if err := w.Compress(data[:n]); err != nil {
