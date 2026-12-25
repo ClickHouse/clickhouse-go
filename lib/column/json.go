@@ -125,21 +125,18 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 		}
 
 		if strings.HasPrefix(typePart, "SKIP") {
-			path := strings.TrimPrefix(typePart, "SKIP")
-			path = strings.Trim(path, " `")
+			path := strings.TrimSpace(strings.TrimPrefix(typePart, "SKIP"))
+			path = unquoteJSONPath(path)
 			c.skipPaths = append(c.skipPaths, path)
 			c.skipPathsIndex[path] = len(c.skipPaths) - 1
 
 			continue
 		}
 
-		typedPathParts := strings.SplitN(typePart, " ", 2)
-		if len(typedPathParts) != 2 {
+		typedPath, typeName, ok := splitJSONTypedPathAndType(typePart)
+		if !ok {
 			continue
 		}
-
-		typedPath := strings.Trim(typedPathParts[0], "`")
-		typeName := strings.TrimSpace(typedPathParts[1])
 
 		c.typedPaths = append(c.typedPaths, typedPath)
 		c.typedPathsIndex[typedPath] = len(c.typedPaths) - 1
@@ -1080,17 +1077,140 @@ func (c *JSON) Decode(reader *proto.Reader, rows int) error {
 	}
 }
 
-// splitWithDelimiters splits the string while considering backticks and parentheses
+var jsonPathNameUnescape = strings.NewReplacer(`\\`, `\`, "\\`", "`", `\"`, `"`,
+	`\b`, "\b", `\f`, "\f", `\n`, "\n", `\r`, "\r", `\t`, "\t", `\0`, "\x00")
+
+func readQuotedJSONPathSegment(s string, start int, quote byte) (content string, next int, ok bool) {
+	for i := start + 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case quote:
+			return jsonPathNameUnescape.Replace(s[start+1 : i]), i + 1, true
+		}
+	}
+	return "", len(s), false
+}
+
+// unquoteJSONPath normalizes a JSON column path from its type declaration the
+// way ClickHouse does: double-quoted and backtick-quoted segments are
+// unescaped, and dotted paths may quote individual segments (a."b" → a.b).
+func unquoteJSONPath(path string) string {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return path
+	}
+
+	if path[0] == '`' || path[0] == '"' {
+		if content, next, ok := readQuotedJSONPathSegment(path, 0, path[0]); ok && next == len(path) {
+			return content
+		}
+	}
+
+	var b strings.Builder
+	for i := 0; i < len(path); {
+		if i > 0 && path[i] == '.' {
+			b.WriteByte('.')
+			i++
+			continue
+		}
+
+		switch path[i] {
+		case '`', '"':
+			content, next, ok := readQuotedJSONPathSegment(path, i, path[i])
+			if !ok {
+				b.WriteString(path[i:])
+				return b.String()
+			}
+			b.WriteString(content)
+			i = next
+		default:
+			j := i
+			for j < len(path) && path[j] != '.' && path[j] != '`' && path[j] != '"' {
+				j++
+			}
+			b.WriteString(path[i:j])
+			i = j
+		}
+	}
+
+	return b.String()
+}
+
+// splitJSONTypedPathAndType splits a JSON type declaration fragment such as
+// `a."b" Int64` or `"a b" String` into path and column type name.
+func splitJSONTypedPathAndType(typePart string) (path, typeName string, ok bool) {
+	typePart = strings.TrimSpace(typePart)
+	if typePart == "" {
+		return "", "", false
+	}
+
+	brackets := 0
+	var inQuote byte
+	pathEnd := -1
+
+	for i := 0; i < len(typePart); i++ {
+		if inQuote != 0 {
+			if typePart[i] == '\\' {
+				i++
+				continue
+			}
+			if typePart[i] == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+
+		switch typePart[i] {
+		case '`', '"':
+			inQuote = typePart[i]
+		case '(':
+			brackets++
+		case ')':
+			if brackets > 0 {
+				brackets--
+			}
+		default:
+			if brackets == 0 && typePart[i] == ' ' {
+				pathEnd = i
+				goto foundPathEnd
+			}
+		}
+	}
+
+foundPathEnd:
+	if pathEnd < 0 {
+		return "", "", false
+	}
+
+	path = unquoteJSONPath(strings.TrimSpace(typePart[:pathEnd]))
+	typeName = strings.TrimSpace(typePart[pathEnd:])
+	if path == "" || typeName == "" {
+		return "", "", false
+	}
+
+	return path, typeName, true
+}
+
+// splitWithDelimiters splits the string while considering backticks, double quotes, and parentheses
 func splitWithDelimiters(s string) []string {
 	var parts []string
 	var currentPart strings.Builder
 	var brackets int
 	inBackticks := false
+	inDoubleQuotes := false
 
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '`':
-			inBackticks = !inBackticks
+			if !inDoubleQuotes {
+				inBackticks = !inBackticks
+			}
+			currentPart.WriteByte(s[i])
+		case '"':
+			if !inBackticks {
+				inDoubleQuotes = !inDoubleQuotes
+			}
 			currentPart.WriteByte(s[i])
 		case '(':
 			brackets++
@@ -1099,7 +1219,7 @@ func splitWithDelimiters(s string) []string {
 			brackets--
 			currentPart.WriteByte(s[i])
 		case ',':
-			if !inBackticks && brackets == 0 {
+			if !inBackticks && !inDoubleQuotes && brackets == 0 {
 				parts = append(parts, currentPart.String())
 				currentPart.Reset()
 			} else {
