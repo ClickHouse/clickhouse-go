@@ -1,6 +1,7 @@
 package clickhouse
 
 import (
+	"fmt"
 	"math"
 	"math/big"
 	"testing"
@@ -638,6 +639,47 @@ func TestFormatScaledTime(t *testing.T) {
 	require.Equal(t, "toDateTime(0)", val)
 	val, _ = format(tz, NanoSeconds, t1)
 	require.Equal(t, "toDateTime64('2022-01-12 15:00:00.123456789', 9, 'UTC')", val)
+}
+
+// TestFormatTimeNanoSecondsRange checks that a time in a zone with no name
+// (time.Local with TZ unset, or a fixed offset from time.Parse) that a
+// DateTime64(9) cannot hold is rejected, not bound as the wrapped UnixNano
+// count, which is another time (#2303).
+func TestFormatTimeNanoSecondsRange(t *testing.T) {
+	noName := time.FixedZone("", 2*60*60)
+	for _, loc := range []*time.Location{noName, time.Local} {
+		if loc == time.Local && time.Local.String() != "Local" {
+			continue
+		}
+		t.Run(fmt.Sprintf("%q", loc.String()), func(t *testing.T) {
+			for _, value := range []time.Time{
+				time.Date(1600, 1, 1, 0, 0, 0, 0, time.UTC),
+				time.Date(2263, 1, 1, 0, 0, 0, 0, time.UTC),
+				time.Date(2600, 1, 1, 0, 0, 0, 0, time.UTC),
+				time.Date(4892, 10, 8, 0, 0, 0, 0, time.UTC),
+				time.Unix(0, math.MinInt64).Add(-time.Nanosecond),
+				time.Unix(0, math.MaxInt64).Add(time.Nanosecond),
+			} {
+				_, err := formatTime(time.UTC, NanoSeconds, value.In(loc))
+				require.ErrorContains(t, err, "outside the DateTime64(9) range", value)
+				_, err = bind(time.UTC, "SELECT @d", DateNamed("d", value.In(loc), NanoSeconds))
+				require.ErrorContains(t, err, "outside the DateTime64(9) range", value)
+			}
+			for value, expected := range map[time.Time]string{
+				time.Unix(0, math.MinInt64):                     "toDateTime64('-9223372036854775808', 9)",
+				time.Unix(0, math.MaxInt64):                     "toDateTime64('9223372036854775807', 9)",
+				time.Date(2262, 4, 11, 23, 47, 16, 0, time.UTC): "toDateTime64('9223372036000000000', 9)",
+			} {
+				got, err := formatTime(time.UTC, NanoSeconds, value.In(loc))
+				require.NoError(t, err)
+				require.Equal(t, expected, got)
+			}
+			// The other scales hold these times.
+			got, err := formatTime(time.UTC, MilliSeconds, time.Date(1600, 1, 1, 0, 0, 0, 0, loc))
+			require.NoError(t, err)
+			require.Equal(t, fmt.Sprintf("toDateTime64('%d', 3)", time.Date(1600, 1, 1, 0, 0, 0, 0, loc).UnixMilli()), got)
+		})
+	}
 }
 
 func TestStringBasedType(t *testing.T) {
