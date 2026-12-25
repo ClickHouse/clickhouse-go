@@ -232,7 +232,7 @@ func (col *DateTime) AppendRow(v any) error {
 		}
 		col.col.Append(dateTime)
 	case *string:
-		if v == nil || *v == "" {
+		if v == nil {
 			col.col.Append(time.Time{})
 		} else {
 			dateTime, err := col.parseDateTime(*v)

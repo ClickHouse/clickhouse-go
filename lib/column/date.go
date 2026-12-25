@@ -185,7 +185,7 @@ func (col *Date) AppendRow(v any) error {
 		}
 		col.col.Append(datetime)
 	case *string:
-		if v == nil || *v == "" {
+		if v == nil {
 			col.col.Append(time.Time{})
 		} else {
 			datetime, err := col.parseDate(*v)
