@@ -2,6 +2,7 @@ package chcol
 
 import (
 	"encoding/json"
+	"math"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -99,4 +100,37 @@ func TestJSONMarshal(t *testing.T) {
 	jsonStr, err := json.Marshal(obj)
 	require.NoError(t, err)
 	require.Equal(t, objStr, jsonStr)
+}
+
+func TestJSONMarshalNonFiniteFloats(t *testing.T) {
+	obj := &JSON{
+		valuesByPath: map[string]any{
+			"x": math.NaN(),
+			"v": NewVariant(math.Inf(1)),
+			"a": []float64{math.Inf(-1), 1.5},
+		},
+	}
+
+	jsonStr, err := json.Marshal(obj)
+	require.NoError(t, err)
+	require.JSONEq(t, `{"a":[null,1.5],"v":null,"x":null}`, string(jsonStr))
+}
+
+func TestVariantMarshalNonFiniteFloats(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		v    Variant
+		want string
+	}{
+		{"NaN", NewVariant(math.NaN()), "null"},
+		{"+Inf", NewVariant(math.Inf(1)), "null"},
+		{"-Inf", NewVariant(math.Inf(-1)), "null"},
+		{"finite", NewVariant(1.5), "1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := json.Marshal(tc.v)
+			require.NoError(t, err)
+			require.JSONEq(t, tc.want, string(got))
+		})
+	}
 }

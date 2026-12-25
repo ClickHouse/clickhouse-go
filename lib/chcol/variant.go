@@ -82,7 +82,7 @@ func (v Variant) MarshalJSON() ([]byte, error) {
 		return []byte("null"), nil
 	}
 
-	return json.Marshal(v.value)
+	return json.Marshal(jsonSafeForMarshal(v.value))
 }
 
 // UnmarshalJSON implements the json.Unmarshaler interface
