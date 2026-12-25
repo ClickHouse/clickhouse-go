@@ -635,6 +635,8 @@ The go value of Nil represents a ClickHouse NULL. This can be used if a field is
 
 At scan time, the user must pass a pointer to a type that supports nil, e.g., *string, in order to represent the nil value for a Nullable field. In the example below, col1, which is a Nullable(String), thus receives a **string. This allows nil to be represented. Scanning a NULL into a destination that cannot represent nil, e.g., *int64, returns a "converting NULL to *int64 is unsupported" error. Types implementing `sql.Scanner` handle NULL through their own `Scan(nil)`.
 
+In the native API, since v2.50.0, scanning NULL into a non-nullable destination returns an error. Earlier versions left the destination unchanged. To handle NULL, scan into a pointer to a pointer (such as `**string`) or a `sql.Scanner` that handles NULL (such as `*sql.NullString`).
+
 ```go
 if err = conn.Exec(ctx, `
     CREATE TABLE example (
