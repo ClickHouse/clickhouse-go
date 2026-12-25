@@ -305,6 +305,7 @@ func createHTTPRoundTripper(opt *Options) (http.RoundTripper, error) {
 		MaxIdleConns:          1,
 		MaxConnsPerHost:       opt.HttpMaxConnsPerHost,
 		IdleConnTimeout:       opt.ConnMaxLifetime,
+		TLSHandshakeTimeout:   opt.DialTimeout,
 		ResponseHeaderTimeout: opt.ReadTimeout,
 		TLSClientConfig:       opt.TLS,
 		DisableCompression:    true,
