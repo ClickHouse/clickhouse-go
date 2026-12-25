@@ -20,16 +20,19 @@ func TestIssue548(t *testing.T) {
 	)
 
 	require.NoError(t, err)
+	// should take 1s
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	rows, err := conn.Query(ctx, "SELECT sleepEachRow(0.001) as Col1 FROM system.numbers LIMIT 1000 SETTINGS max_block_size=10;")
+	require.NoError(t, err)
+
 	// give it plenty of time before we conclusively assume deadlock
 	timeout := time.After(5 * time.Second)
-	done := make(chan bool)
+	// buffered, so the worker can exit even if the test has already finished
+	done := make(chan struct{}, 1)
 	go func() {
-		// should take 1s
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		rows, _ := conn.Query(ctx, "SELECT sleepEachRow(0.001) as Col1 FROM system.numbers LIMIT 1000 SETTINGS max_block_size=10;")
 		rows.Close()
-		done <- true
+		done <- struct{}{}
 	}()
 
 	select {
