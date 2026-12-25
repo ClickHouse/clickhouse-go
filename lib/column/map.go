@@ -305,8 +305,9 @@ func (col *Map) row(n int) reflect.Value {
 		size = int(col.offsets.col.Row(n) - prev)
 		from = int(prev)
 	)
+	valueAsPointer := col.scanType.Elem().Kind() == reflect.Ptr
 	for next := 0; next < size; next++ {
-		mapValue := col.values.Row(from+next, false)
+		mapValue := col.values.Row(from+next, valueAsPointer)
 		var mapReflectValue reflect.Value
 		if mapValue == nil {
 			// Convert any nil to typed nil (such as nil *string) to preserve map element
