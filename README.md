@@ -41,6 +41,7 @@ Both support TCP and HTTP transport. When in doubt, use the native interface.
 * [Arbitrary input/output formats](#arbitrary-inputoutput-formats-experimental) — stream results or inserts as raw `CSV`, `JSONEachRow`, `Parquet`, ... (experimental, HTTP protocol only)
 * [Insert ch-go columns](#insert-ch-go-columns-experimental) — insert a pre-encoded `ch-go` `proto.Input` with no row conversion (experimental)
 * JWT authentication support
+* [Password callback](#password-callback) for passwords that change while the client runs
 * Wide type support: BFloat16, QBit, Dynamic, Variant, Time, Time64, LineString, MultiLineString, and more
 
 Support for the ClickHouse protocol advanced features using `Context`:
@@ -429,6 +430,30 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 })
 ```
 
+## Password callback
+
+Use `GetPassword` instead of `Auth.Password` when the password can change while the client runs, for example after a rotation in a secret manager:
+
+```go
+conn, err := clickhouse.Open(&clickhouse.Options{
+	Addr: []string{"clickhouse.example.com:9440"},
+	TLS:  &tls.Config{},
+	Auth: clickhouse.Auth{
+		Username: "app",
+	},
+	GetPassword: func(ctx context.Context) (string, error) {
+		return passwordCache.Get(ctx)
+	},
+	ConnMaxLifetime: 10 * time.Minute,
+})
+```
+
+* Native: the driver calls `GetPassword` for each new connection. It never authenticates an open connection again, so set `ConnMaxLifetime` to the longest time that a connection can stay in use after a password change.
+* HTTP: the driver calls `GetPassword` for each request.
+* The driver does not cache the password. Cache it in the callback if the source is slow. The callback can run in more than one goroutine at the same time.
+* An error or an empty password fails the connection or the request.
+* `GetPassword` cannot be combined with `Auth.Password`, `GetJWT`, or `Cluster.Secret`. `Open` returns an error; with `OpenDB`, the first use of the `*sql.DB` returns it.
+
 ## Cluster interserver-secret authentication
 
 Native protocol only. Lets a client authenticate as a trusted ClickHouse cluster peer using the cluster's shared secret instead of a user password, then run each query as an arbitrary `initial_user` chosen per-call. This is the same wire protocol that ClickHouse itself uses for distributed queries.
@@ -505,6 +530,7 @@ The driver enforces fail-closed defaults at `Open()`:
 | `Cluster.Secret` set with `Protocol: HTTP` | `ErrClusterSecretNeedsNative` |
 | `Cluster.Secret` set without an explicit `Auth.Username` | `ErrClusterSecretRequiresUsername` |
 | `Cluster.Secret` set with `GetJWT` | `ErrClusterSecretWithJWT` |
+| `Cluster.Secret` set with `GetPassword` | `ErrClusterSecretWithGetPassword` |
 
 The third check exists because `Auth.Username` defaults to `"default"` when blank. Without that check, a caller who configures `Cluster.Secret` and forgets `WithInitialUser` would silently run queries as `default` — typically a superuser. The driver therefore requires you to name the fallback user explicitly.
 

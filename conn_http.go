@@ -122,16 +122,24 @@ func applyOptionsToRequest(ctx context.Context, req *http.Request, opt *Options)
 
 		req.Header.Set("Authorization", "Bearer "+jwt)
 	case opt.TLS != nil && len(opt.Auth.Username) > 0:
+		password, err := opt.password(ctx)
+		if err != nil {
+			return err
+		}
 		req.Header.Set("X-ClickHouse-User", opt.Auth.Username)
-		if len(opt.Auth.Password) > 0 {
-			req.Header.Set("X-ClickHouse-Key", opt.Auth.Password)
+		if len(password) > 0 {
+			req.Header.Set("X-ClickHouse-Key", password)
 			req.Header.Set("X-ClickHouse-SSL-Certificate-Auth", "off")
 		} else {
 			req.Header.Set("X-ClickHouse-SSL-Certificate-Auth", "on")
 		}
 	case opt.TLS == nil && len(opt.Auth.Username) > 0:
-		if len(opt.Auth.Password) > 0 {
-			req.URL.User = url.UserPassword(opt.Auth.Username, opt.Auth.Password)
+		password, err := opt.password(ctx)
+		if err != nil {
+			return err
+		}
+		if len(password) > 0 {
+			req.URL.User = url.UserPassword(opt.Auth.Username, password)
 
 		} else {
 			req.URL.User = url.User(opt.Auth.Username)

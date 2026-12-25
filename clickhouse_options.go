@@ -188,9 +188,23 @@ type Options struct {
 	HTTPProxyURL *url.URL
 
 	// GetJWT should return a JWT for authentication with ClickHouse Cloud.
-	// This is called per connection/request, so you may cache the token in your app if needed.
+	// This is called for each new connection (Native) or for each request (HTTP), so you may
+	// cache the token in your app if needed.
 	// Use this instead of Auth.Username and Auth.Password if you're using JWT auth.
 	GetJWT GetJWTFunc
+
+	// GetPassword returns the password for Auth.Username. Use it instead of Auth.Password
+	// when the password can change while the client runs, for example after a rotation.
+	//
+	// It is called for each new connection (Native) or for each request (HTTP), possibly from
+	// more than one goroutine at the same time. The driver does not cache the result.
+	// An error or an empty password fails the connection or the request.
+	//
+	// A Native connection sends the password only when it connects. After a password change,
+	// an open connection stays in use until ConnMaxLifetime closes it.
+	//
+	// It cannot be combined with Auth.Password, GetJWT, or Cluster.Secret.
+	GetPassword GetPasswordFunc
 
 	scheme string
 
@@ -616,6 +630,17 @@ func (o *Options) validate() error {
 		}
 		if o.GetJWT != nil {
 			return ErrClusterSecretWithJWT
+		}
+		if o.GetPassword != nil {
+			return ErrClusterSecretWithGetPassword
+		}
+	}
+	if o.GetPassword != nil {
+		if o.Auth.Password != "" {
+			return ErrGetPasswordWithPassword
+		}
+		if o.GetJWT != nil {
+			return ErrGetPasswordWithJWT
 		}
 	}
 	return nil

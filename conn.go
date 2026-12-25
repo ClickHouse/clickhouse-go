@@ -25,11 +25,13 @@ import (
 )
 
 func dial(ctx context.Context, addr string, num int, opt *Options) (*connect, error) {
-	var (
-		err  error
-		conn net.Conn
-	)
+	// Get the credentials first, so a callback error does not leave an open socket.
+	auth, err := nativeAuth(ctx, opt)
+	if err != nil {
+		return nil, err
+	}
 
+	var conn net.Conn
 	switch {
 	case opt.DialContext != nil:
 		conn, err = opt.DialContext(ctx, addr)
@@ -86,17 +88,6 @@ func dial(ctx context.Context, addr string, num int, opt *Options) (*connect, er
 			maxCompressionBuffer: opt.MaxCompressionBuffer,
 		}
 	)
-
-	auth := opt.Auth
-	if useJWTAuth(opt) {
-		jwt, err := opt.GetJWT(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("failed to get JWT: %w", err)
-		}
-
-		auth.Username = jwtAuthMarker
-		auth.Password = jwt
-	}
 
 	if err := connect.handshake(auth); err != nil {
 		return nil, err
