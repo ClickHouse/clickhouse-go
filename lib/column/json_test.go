@@ -737,3 +737,80 @@ func TestJSONAppendRejectsNonSlice(t *testing.T) {
 		})
 	}
 }
+
+func TestJSONParseDynamicParamWhitespace(t *testing.T) {
+	sc := &ServerContext{}
+	tests := []struct {
+		name           string
+		chType         Type
+		wantMaxPaths   int
+		wantMaxTypes   int
+		wantTypedPaths []string
+	}{
+		{
+			name:           "canonical no spaces",
+			chType:         "JSON(max_dynamic_paths=4, max_dynamic_types=2, a Int64)",
+			wantMaxPaths:   4,
+			wantMaxTypes:   2,
+			wantTypedPaths: []string{"a"},
+		},
+		{
+			name:           "spaces around equals",
+			chType:         "JSON(max_dynamic_paths = 4, max_dynamic_types = 2, a Int64)",
+			wantMaxPaths:   4,
+			wantMaxTypes:   2,
+			wantTypedPaths: []string{"a"},
+		},
+		{
+			name:           "space before equals only",
+			chType:         "JSON(max_dynamic_paths =4, max_dynamic_types =2, a Int64)",
+			wantMaxPaths:   4,
+			wantMaxTypes:   2,
+			wantTypedPaths: []string{"a"},
+		},
+		{
+			name:           "space after equals only",
+			chType:         "JSON(max_dynamic_paths= 4, max_dynamic_types= 2, a Int64)",
+			wantMaxPaths:   4,
+			wantMaxTypes:   2,
+			wantTypedPaths: []string{"a"},
+		},
+		{
+			name:           "tabs around equals",
+			chType:         "JSON(max_dynamic_paths\t=\t8, max_dynamic_types\t=\t3, a Int64)",
+			wantMaxPaths:   8,
+			wantMaxTypes:   3,
+			wantTypedPaths: []string{"a"},
+		},
+		{
+			name:           "typed path named max_dynamic_paths without equals",
+			chType:         "JSON(max_dynamic_paths Int64, max_dynamic_types String)",
+			wantMaxPaths:   DefaultMaxDynamicPaths,
+			wantMaxTypes:   DefaultMaxDynamicTypes,
+			wantTypedPaths: []string{"max_dynamic_paths", "max_dynamic_types"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			col, err := tt.chType.Column("j", sc)
+			require.NoError(t, err)
+			jsonCol, ok := col.(*JSON)
+			require.True(t, ok)
+			assert.Equal(t, tt.wantMaxPaths, jsonCol.maxDynamicPaths)
+			assert.Equal(t, tt.wantMaxTypes, jsonCol.maxDynamicTypes)
+			assert.Equal(t, tt.wantTypedPaths, jsonCol.typedPaths)
+		})
+	}
+
+	// Verify nested wrappers (Array, Nullable) also parse JSON params with spaces around '='.
+	for _, wrapped := range []Type{
+		"Array(JSON(max_dynamic_paths = 4, max_dynamic_types = 2, a Int64))",
+		"Nullable(JSON(max_dynamic_paths = 4, max_dynamic_types = 2, a Int64))",
+	} {
+		t.Run(string(wrapped), func(t *testing.T) {
+			_, err := wrapped.Column("j", sc)
+			require.NoError(t, err)
+		})
+	}
+}
