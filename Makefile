@@ -43,4 +43,4 @@ staticcheck:
 codegen:
 	@go run lib/column/codegen/main.go
 
-.PHONY: fmt fmt-check
+.PHONY: fmt fmt-check lint
