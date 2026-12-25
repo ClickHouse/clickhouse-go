@@ -23,7 +23,7 @@ test:
 	@CLICKHOUSE_VERSION=$(CLICKHOUSE_VERSION) CLICKHOUSE_QUORUM_INSERT=$(CLICKHOUSE_QUORUM_INSERT) go test -race -timeout $(CLICKHOUSE_TEST_TIMEOUT) -count=1 -v ./...
 
 lint:
-	golangci-lint run || :
+	golangci-lint run
 
 fmt:
 	@gofmt -w -l .
@@ -43,4 +43,4 @@ staticcheck:
 codegen:
 	@go run lib/column/codegen/main.go
 
-.PHONY: fmt fmt-check
+.PHONY: fmt fmt-check lint
