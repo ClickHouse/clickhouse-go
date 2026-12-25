@@ -4,7 +4,11 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"net/url"
+	"strings"
 	"testing"
+
+	"github.com/ClickHouse/clickhouse-go/v2/ext"
 )
 
 func TestCreateHTTPRoundTripper(t *testing.T) {
@@ -167,6 +171,80 @@ func TestApplyOptionsToRequest_JWTAuth(t *testing.T) {
 			for _, k := range tt.unexpectedInMap {
 				if got := req.Header.Get(k); got != "" {
 					t.Errorf("req.Header[%q] = %q, want it absent", k, got)
+				}
+			}
+		})
+	}
+}
+
+func TestPrepareRequest_ExternalTablesOverridesContentType(t *testing.T) {
+	tests := []struct {
+		name           string
+		httpHeaders    map[string]string
+		expectedCustom map[string]string
+	}{
+		{
+			name:        "no custom headers",
+			httpHeaders: nil,
+		},
+		{
+			name:        "lowercase content-type in HttpHeaders is replaced by multipart",
+			httpHeaders: map[string]string{"content-type": "text/plain"},
+		},
+		{
+			name:        "canonical Content-Type in HttpHeaders is replaced by multipart",
+			httpHeaders: map[string]string{"Content-Type": "application/json"},
+		},
+		{
+			name: "uppercase CONTENT-TYPE replaced while unrelated custom headers preserved",
+			httpHeaders: map[string]string{
+				"CONTENT-TYPE": "text/plain",
+				"X-Custom":     "keep-me",
+			},
+			expectedCustom: map[string]string{"X-Custom": "keep-me"},
+		},
+	}
+
+	parsedURL, err := url.Parse("http://localhost:8123/")
+	if err != nil {
+		t.Fatalf("failed to parse url: %v", err)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			table, err := ext.NewTable("ext1", ext.Column("a", "UInt8"))
+			if err != nil {
+				t.Fatalf("failed to create external table: %v", err)
+			}
+			if err := table.Append(uint8(1)); err != nil {
+				t.Fatalf("failed to append row: %v", err)
+			}
+
+			h := &httpConnect{
+				opt: &Options{
+					HttpHeaders: tt.httpHeaders,
+				},
+				url: parsedURL,
+			}
+			opts := &QueryOptions{
+				external: []*ext.Table{table},
+			}
+
+			req, err := h.prepareRequest(context.Background(), "SELECT count() FROM ext1", opts, nil)
+			if err != nil {
+				t.Fatalf("prepareRequest failed: %v", err)
+			}
+
+			gotValues := req.Header.Values("Content-Type")
+			if len(gotValues) != 1 {
+				t.Fatalf("expected exactly 1 Content-Type header, got %d: %v", len(gotValues), gotValues)
+			}
+			if !strings.HasPrefix(gotValues[0], "multipart/form-data; boundary=") {
+				t.Errorf("Content-Type = %q, want prefix %q", gotValues[0], "multipart/form-data; boundary=")
+			}
+			for k, want := range tt.expectedCustom {
+				if got := req.Header.Get(k); got != want {
+					t.Errorf("req.Header[%q] = %q, want %q", k, got, want)
 				}
 			}
 		})
