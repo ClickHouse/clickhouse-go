@@ -15,7 +15,16 @@ import (
 
 func fetchColumnNamesAndTypesForInsert(h *httpConnect, release nativeTransportRelease, ctx context.Context, tableName string, requestedColumnNames []string) ([]ColumnNameAndType, error) {
 	describeTableQuery := fmt.Sprintf("DESCRIBE TABLE %s", tableName)
-	r, err := h.query(ctx, release, describeTableQuery)
+	settings := queryOptions(ctx).settings
+	// The metadata scan expects the default DESCRIBE columns, including default_type.
+	for _, setting := range []string{"describe_compact_output", "describe_include_subcolumns", "describe_include_virtual_columns"} {
+		_, inConnection := h.opt.Settings[setting]
+		_, inQuery := settings[setting]
+		if inConnection || inQuery {
+			settings[setting] = 0
+		}
+	}
+	r, err := h.query(Context(ctx, WithSettings(settings)), release, describeTableQuery)
 	if err != nil {
 		return nil, err
 	}
