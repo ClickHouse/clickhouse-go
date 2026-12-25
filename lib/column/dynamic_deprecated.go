@@ -113,7 +113,7 @@ func (c *Dynamic) decodeHeader_v1(reader *proto.Reader) error {
 	c.columnIndexByType = make(map[string]int, len(sortedTypeNames))
 
 	for _, typeName := range sortedTypeNames {
-		col, err := Type(typeName).Column("", c.sc)
+		col, err := columnForDynamicTypeList(typeName, c.sc)
 		if err != nil {
 			return fmt.Errorf("failed to add dynamic column with type %s: %w", typeName, err)
 		}

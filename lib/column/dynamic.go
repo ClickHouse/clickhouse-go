@@ -379,7 +379,7 @@ func (c *Dynamic) decodeHeader(reader *proto.Reader) error {
 			return fmt.Errorf("failed to read type name at index %d for dynamic column: %w", i, err)
 		}
 
-		col, err := Type(typeName).Column("", c.sc)
+		col, err := columnForDynamicTypeList(typeName, c.sc)
 		if err != nil {
 			return fmt.Errorf("failed to add dynamic column with type %s: %w", typeName, err)
 		}
