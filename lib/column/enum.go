@@ -100,7 +100,20 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 		// escape character, decode the character that follows it
 		case token == '\\' && stringOpen:
 			c++
-			if c < len(src) {
+			if c >= len(src) {
+				return
+			}
+			if src[c] == 'x' {
+				if c+2 >= len(src) {
+					return
+				}
+				value, err := strconv.ParseUint(string(src[c+1:c+3]), 16, 8)
+				if err != nil {
+					return
+				}
+				foundName = append(foundName, byte(value))
+				c += 2
+			} else {
 				foundName = append(foundName, unescapeEnumChar(src[c]))
 			}
 		case stringOpen:
