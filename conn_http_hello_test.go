@@ -34,7 +34,8 @@ type capturedHTTPQuery struct {
 // serveHTTPHello records every request. The handshake is answered with a Native
 // block whose timezone follows the session_timezone query parameter. The real
 // serverTimezone() does not, but the mock does so that a leaked setting stays
-// visible. Any other statement is answered as CSV.
+// visible. Any other statement is answered as CSV, or with the block that ping
+// expects when it asks for the Native format.
 func serveHTTPHello(t *testing.T) (*httptest.Server, *[]capturedHTTPQuery) {
 	t.Helper()
 	var mu sync.Mutex
@@ -56,6 +57,15 @@ func serveHTTPHello(t *testing.T) (*httptest.Server, *[]capturedHTTPQuery) {
 				tz = "UTC"
 			}
 			body, err := encodeNativeHello(tz)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_, _ = w.Write(body)
+			return
+		}
+		if q.Get("default_format") == "Native" {
+			body, err := encodeNativeOne()
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
@@ -95,6 +105,22 @@ func encodeNativeHello(tz string) ([]byte, error) {
 	return append([]byte(nil), buf.Buf...), nil
 }
 
+// encodeNativeOne is the result of SELECT 1.
+func encodeNativeOne() ([]byte, error) {
+	block := proto.NewBlock()
+	if err := block.AddColumn("1", column.Type("UInt8")); err != nil {
+		return nil, err
+	}
+	if err := block.Append(uint8(1)); err != nil {
+		return nil, err
+	}
+	var buf chproto.Buffer
+	if err := block.Encode(&buf, uint64(ClientTCPProtocolVersion)); err != nil {
+		return nil, err
+	}
+	return append([]byte(nil), buf.Buf...), nil
+}
+
 func openHTTP(t *testing.T, addr string, settings Settings) driverConn {
 	t.Helper()
 	conn, err := Open(&Options{
@@ -114,6 +140,7 @@ func openHTTP(t *testing.T, addr string, settings Settings) driverConn {
 type driverConn interface {
 	QueryFormat(ctx context.Context, format string, query string, args ...any) (io.ReadCloser, error)
 	ServerVersion() (*proto.ServerHandshake, error)
+	Ping(ctx context.Context) error
 	Close() error
 }
 
@@ -192,6 +219,31 @@ func TestQueryHelloIgnoresPerQueryOptions(t *testing.T) {
 	require.NotNil(t, follow)
 	require.Equal(t, "Europe/Berlin", follow.Get("session_timezone"))
 	require.Empty(t, follow.Get("query_id"))
+}
+
+func TestPingIgnoresPerQueryOptions(t *testing.T) {
+	srv, got := serveHTTPHello(t)
+	conn := openHTTP(t, srv.Listener.Addr().String(), Settings{"max_threads": 2})
+
+	extTable, err := ext.NewTable("ext", ext.Column("a", column.Type("String")))
+	require.NoError(t, err)
+	require.NoError(t, conn.Ping(Context(context.Background(),
+		WithSettings(Settings{"max_threads": 4, "output_format_native_encode_types_in_binary_format": 1}),
+		WithQueryID("caller-query"),
+		WithQuotaKey("caller-quota"),
+		WithParameters(Parameters{"p": "v"}),
+		WithExternalTable(extTable),
+	)))
+
+	_, user := splitHello(*got)
+	require.Len(t, user, 1)
+	ping := user[0].query
+	require.Equal(t, "2", ping.Get("max_threads"), "connection-level settings stay on the ping")
+	require.NotContains(t, ping, "output_format_native_encode_types_in_binary_format")
+	require.Empty(t, ping.Get("query_id"))
+	require.Empty(t, ping.Get("quota_key"))
+	require.Empty(t, ping.Get("param_p"))
+	require.Empty(t, ping.Get("ext_format"), "external tables are not part of the ping")
 }
 
 func TestQueryHelloNoConnSettingsUsesServerTimezone(t *testing.T) {
