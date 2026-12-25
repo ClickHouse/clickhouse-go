@@ -3,6 +3,7 @@ package column
 import (
 	"database/sql"
 	"database/sql/driver"
+	"encoding"
 	"fmt"
 	"reflect"
 
@@ -56,6 +57,11 @@ func (col *UUID) ScanRow(dest any, row int) error {
 	case **uuid.UUID:
 		*d = new(uuid.UUID)
 		**d = col.row(row)
+	case encoding.BinaryUnmarshaler:
+		// UUID types from other packages (e.g. github.com/gofrs/uuid) take the
+		// raw 16 bytes directly instead of a round trip through a string.
+		u := col.row(row)
+		return d.UnmarshalBinary(u[:])
 	default:
 		if scan, ok := dest.(sql.Scanner); ok {
 			return scan.Scan(col.row(row).String())
