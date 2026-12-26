@@ -9,8 +9,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
+	"github.com/ClickHouse/clickhouse-go/v2/lib/driver"
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 )
+
+func TestPrepareBatchReleasesConnectionOnInvalidValuesTail(t *testing.T) {
+	c := &connect{}
+	releases := 0
+	release := func(conn nativeTransport, err error) {
+		releases++
+		assert.Same(t, c, conn)
+		assert.NoError(t, err)
+	}
+	_, err := c.prepareBatch(t.Context(), release, nil, "INSERT INTO t VALUES (?) SETTINGS log_comment = ?", driver.PrepareBatchOptions{})
+	require.ErrorContains(t, err, "after VALUES")
+	assert.Equal(t, 1, releases)
+}
 
 // https://github.com/ClickHouse/clickhouse-go/issues/2016
 func TestBatchAppendRowsSourceStreamError(t *testing.T) {

@@ -1,6 +1,8 @@
 package clickhouse
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -78,7 +80,10 @@ func extractNormalizedInsertQueryAndColumns(query string) (normalizedQuery strin
 // an INSERT query and returns the bare statement, so the caller can append the
 // FORMAT of its choosing.
 func extractInsertQueryComponents(query string) (insertStmt string, tableName string, columns []string, err error) {
-	sanitized := sanitizeInsertQuery(query)
+	sanitized, err := sanitizeInsertQuery(query)
+	if err != nil {
+		return "", "", nil, err
+	}
 
 	// A SETTINGS clause may follow the optional column list, e.g.
 	// "INSERT INTO t (a, b) SETTINGS async_insert=1". Capture it so it is preserved in
@@ -130,10 +135,11 @@ func extractInsertQueryComponents(query string) (insertStmt string, tableName st
 // inside a quoted value, an identifier or a heredoc is kept. The VALUES and FORMAT
 // keywords are only recognized outside a parenthesized list and not directly after INTO,
 // so a table or column named "values" or "format" is kept as well.
-func sanitizeInsertQuery(query string) string {
+func sanitizeInsertQuery(query string) (string, error) {
 	out := make([]byte, 0, len(query))
 	var quote byte
 	depth := 0
+	valuesStart, valuesEnd := -1, -1
 	for i := 0; i < len(query); i++ {
 		c := query[i]
 		if quote != 0 {
@@ -166,12 +172,11 @@ func sanitizeInsertQuery(query string) string {
 			continue
 		}
 
-		if depth == 0 && !followsInto(out) {
+		if depth == 0 && valuesStart < 0 && !followsInto(out) {
 			if isKeyword(query[i:], out, valuesKeyword) {
-				// Everything from an unquoted VALUES keyword on is row data.
-				break
-			}
-			if formatClauseEnd(query[i:], out) > 0 {
+				// Keep scanning so we can check what follows the last tuple.
+				valuesStart = len(out)
+			} else if formatClauseEnd(query[i:], out) > 0 {
 				// Everything from a FORMAT clause on is row data written in the format
 				// it names. The caller appends the FORMAT of its choosing instead.
 				break
@@ -180,11 +185,29 @@ func sanitizeInsertQuery(query string) string {
 
 		switch {
 		case c == '(':
+			// Only a comma can introduce another tuple in the VALUES list.
+			if depth == 0 && valuesEnd >= 0 && string(bytes.TrimSpace(out[valuesEnd:])) == "," {
+				valuesEnd = -1
+			}
 			depth++
 		case c == ')' && depth > 0:
 			depth--
+			if depth == 0 && valuesStart >= 0 && valuesEnd < 0 {
+				valuesEnd = len(out) + 1
+			}
 		}
 		out = append(out, c)
+	}
+
+	// A VALUES keyword with no tuple after it has nothing between it and the tail.
+	if valuesStart >= 0 && valuesEnd < 0 && depth == 0 && quote == 0 {
+		valuesEnd = valuesStart + len(valuesKeyword)
+	}
+	if valuesEnd >= 0 && !validValuesTail(out[valuesEnd:]) {
+		return "", errors.New("clickhouse: unexpected text after VALUES list, place SETTINGS before VALUES")
+	}
+	if valuesStart >= 0 {
+		out = out[:valuesStart]
 	}
 
 	// A statement terminator ends the statement, so it is dropped together with the
@@ -192,14 +215,21 @@ func sanitizeInsertQuery(query string) string {
 	// which a terminator left in place would put in a second statement. A terminator is
 	// only dropped when the scan ended outside a quoted value, so one inside an
 	// unterminated literal is not removed here.
-	if quote == 0 {
+	if quote == 0 || valuesStart >= 0 {
 		for len(out) > 0 && isBoundaryByte(out[len(out)-1]) {
 			out = out[:len(out)-1]
 		}
-		return string(out)
+		return string(out), nil
 	}
 
-	return strings.TrimRight(string(out), " \t\r\n\v\f")
+	return strings.TrimRight(string(out), " \t\r\n\v\f"), nil
+}
+
+// Batch queries can end with an explicit FORMAT name and an optional semicolon.
+func validValuesTail(tail []byte) bool {
+	fields := bytes.Fields(bytes.TrimSuffix(bytes.TrimSpace(tail), []byte(";")))
+	return len(fields) == 0 || len(fields) == 2 &&
+		bytes.EqualFold(fields[0], []byte(formatKeyword)) && formatNameMatch.Match(fields[1])
 }
 
 // commentEnd returns the length of the comment s starts with, or 0 when s does not start
