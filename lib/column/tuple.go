@@ -229,22 +229,34 @@ var tupleNameUnescape = strings.NewReplacer(`\\`, `\`, "\\`", "`", `\"`, `"`,
 // splitTupleElement splits one Tuple element into its name and type. A name in backticks or double quotes is the
 // text between the quotes, unescaped, so it may contain spaces, commas and parentheses; the server backquotes names
 // that are not plain identifiers and, since 26.5, reserved words such as `values` and `from`
-// (ClickHouse/ClickHouse#102338), and double quotes are read the same way. An element that is only a quoted name
+// (ClickHouse/ClickHouse#102338), and double quotes are read the same way. A doubled quote in the name is one quote,
+// as the server reads it. An element that is only a quoted name
 // stays a type, and a quote that never closes is read as part of an unquoted name. An unquoted name ends at the
 // first whitespace, unless that first word holds a parenthesis, as in Decimal(9, 2): then the element is a type
 // without a name.
 func splitTupleElement(element string) (name, colType string) {
 	element = strings.TrimSpace(element)
 	if element != "" && (element[0] == '`' || element[0] == '"') {
+		// the name with each doubled quote written as an escaped quote, for tupleNameUnescape
+		var quoted strings.Builder
 		for i := 1; i < len(element); i++ {
 			switch element[i] {
 			case '\\':
+				quoted.WriteString(element[i:min(i+2, len(element))])
 				i++
 			case element[0]:
+				if i+1 < len(element) && element[i+1] == element[0] {
+					quoted.WriteByte('\\')
+					quoted.WriteByte(element[0])
+					i++
+					continue
+				}
 				if colType = strings.TrimSpace(element[i+1:]); colType == "" {
 					return "", element
 				}
-				return tupleNameUnescape.Replace(element[1:i]), colType
+				return tupleNameUnescape.Replace(quoted.String()), colType
+			default:
+				quoted.WriteByte(element[i])
 			}
 		}
 	}
