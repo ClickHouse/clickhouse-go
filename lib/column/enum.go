@@ -105,10 +105,13 @@ func extractEnumNamedValues(chType Type) (typ string, values []string, indexes [
 			}
 		case stringOpen:
 			foundName = append(foundName, token)
-		// capture optional index. `=` token is followed with an integer index
+		// capture optional index. `=` or `==` token is followed with an integer index
 		case token == '=' && !stringOpen:
 			if !valueFound {
 				return
+			}
+			if c+1 < len(src) && src[c+1] == '=' {
+				c++
 			}
 			indexStart := c + 1
 			// find the end of the index, it's either a comma or a closing bracket
