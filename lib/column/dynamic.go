@@ -245,6 +245,9 @@ func (c *Dynamic) AppendRow(v any) error {
 	}
 
 	if requestedType != "" {
+		// addColumn keys the column by its own type name, so look the column up with
+		// the same normalized name the parse will give it.
+		requestedType = string(trimParenthesisSpace(Type(requestedType)))
 		var col Interface
 		colIndex, ok := c.columnIndexByType[requestedType]
 		if ok {
