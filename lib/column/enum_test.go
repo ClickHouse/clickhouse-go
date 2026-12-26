@@ -210,6 +210,28 @@ func TestExtractEnumNamedValues(t *testing.T) {
 				0:  "b",
 			},
 		},
+		{
+			name:           "Enum8 with double equals",
+			chType:         "Enum8('a' = 1, 'b' == 3, 'c', 'd==e'==-1)",
+			expectedType:   "Enum8",
+			expectedValues: map[int]string{1: "a", 3: "b", 4: "c", -1: "d==e"},
+		},
+		{
+			name:           "Enum16 with double equals",
+			chType:         "Enum16('a' = 1, 'b' == 1000)",
+			expectedType:   "Enum16",
+			expectedValues: map[int]string{1: "a", 1000: "b"},
+		},
+		{
+			name:       "Enum8 with triple equals",
+			chType:     "Enum8('a' = 1, 'b' === 3)",
+			isNotValid: true,
+		},
+		{
+			name:       "Enum8 truncated after equals",
+			chType:     "Enum8('a'=",
+			isNotValid: true,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
