@@ -3,6 +3,7 @@ package column
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -736,4 +737,128 @@ func TestJSONAppendRejectsNonSlice(t *testing.T) {
 				"Append is columnar — single values must be an error, not a silent 0-row success")
 		})
 	}
+}
+
+// TestJSONParseTypeNameWhitespace verifies that the JSON type parser reads every
+// whitespace character that the server accepts in a type name (space, tab, line feed,
+// carriage return, form feed and vertical tab) as a separator.
+// See https://github.com/ClickHouse/clickhouse-go/issues/2261.
+func TestJSONParseTypeNameWhitespace(t *testing.T) {
+	for _, ws := range []string{" ", "\t", "\n", "\r", "\f", "\v", " \t\n"} {
+		t.Run(fmt.Sprintf("%q", ws), func(t *testing.T) {
+			col, err := (&JSON{name: "test"}).parse(Type("JSON(a"+ws+"Int64, SKIP"+ws+"b.c, SKIP"+ws+"REGEXP"+ws+"'d.*')"), &ServerContext{})
+			require.NoError(t, err)
+			assert.Equal(t, []string{"a"}, col.typedPaths)
+			require.Len(t, col.typedColumns, 1)
+			assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+			assert.Equal(t, []string{"b.c", "d.*"}, col.skipPaths)
+		})
+	}
+
+	t.Run("keyword prefix of a typed path", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(SKIPPED Int64, `SKIP` String)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"SKIPPED", "SKIP"}, col.typedPaths)
+		assert.Empty(t, col.skipPaths)
+	})
+
+	t.Run("backticked paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(`a.b`\tInt64, SKIP\t`c.d`)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a.b"}, col.typedPaths)
+		assert.Equal(t, []string{"c.d"}, col.skipPaths)
+	})
+
+	t.Run("quote right after keyword", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(SKIP`a.b`, SKIP REGEXP'c.*')", &ServerContext{})
+		require.NoError(t, err)
+		assert.Empty(t, col.typedPaths)
+		assert.Equal(t, []string{"a.b", "c.*"}, col.skipPaths)
+	})
+
+	t.Run("whitespace inside quoted typed paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(`a\tb` Int64, `c d`\tString)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a\tb", "c d"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 2)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+	})
+
+	t.Run("whitespace inside quoted skip paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(SKIP `x\t`, SKIP REGEXP '\ty')", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"x\t", "\ty"}, col.skipPaths)
+	})
+
+	// The expected paths are the paths the server stores for these type names.
+	t.Run("quoted path segments", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(a.`b c` Int64, `d e`.f String, g.`h`.i Bool, `j`.`k` Int32, SKIP l.`m n`, SKIP `o p`.q)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a.b c", "d e.f", "g.h.i", "j.k"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 4)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+		assert.Equal(t, Type("Bool"), col.typedColumns[2].Type())
+		assert.Equal(t, Type("Int32"), col.typedColumns[3].Type())
+		assert.Equal(t, []string{"l.m n", "o p.q"}, col.skipPaths)
+	})
+
+	t.Run("type name right after quoted path", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse("JSON(`a.b`Int64, c.`d e`String)", &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a.b", "c.d e"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 2)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+	})
+
+	// The expected paths below are the bytes the server stores for these type names.
+	t.Run("escaped backticks in quoted paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\`b` Int64, `c``d` String)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a`b", "c`d"}, col.typedPaths)
+		require.Len(t, col.typedColumns, 2)
+		assert.Equal(t, Type("Int64"), col.typedColumns[0].Type())
+		assert.Equal(t, Type("String"), col.typedColumns[1].Type())
+	})
+
+	t.Run("escape sequences in quoted paths", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\tb` Int64, `c\\\\d` Int64, `e\\x41` Int64, `f\\qg` Int64, `h\\ei` Int64, `j\\/k` Int64, `l\\am` Int64)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a\tb", `c\d`, "eA", `f\qg`, "h\x1bi", "j/k", "l\am"}, col.typedPaths)
+	})
+
+	t.Run("escapes the server reads in a special way", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\Nb` Int64, `c\\=d` Int64, `e\\\x7ff` Int64, `g\\x4gh` Int64, `i\\xggj` Int64)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"ab", "c=d", "e\\\x7ff", "g?h", "i\xefj"}, col.typedPaths)
+	})
+
+	// The server rejects these type names because the closing quote is missing.
+	for _, typ := range []string{
+		"JSON(`a\\x4` Int64)",       // \x reads the closing backtick as a hex digit
+		"JSON(`a\\x` Int64)",        // \x reads past the closing backtick
+		"JSON(`a.b Int64)",          // no closing backtick
+		"JSON(SKIP `a\\x4`)",        // the same in a SKIP path
+		"JSON(SKIP REGEXP 'a\\x4')", // the same in a SKIP REGEXP pattern
+	} {
+		t.Run("missing closing quote "+typ, func(t *testing.T) {
+			_, err := (&JSON{name: "test"}).parse(Type(typ), &ServerContext{})
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "missing closing quote")
+		})
+	}
+
+	t.Run("escapes in skip paths and patterns", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(SKIP `a\\`b`, SKIP REGEXP 'x\\\\.y', SKIP REGEXP 'a{1,2}')"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a`b", `x\.y`, "a{1,2}"}, col.skipPaths)
+	})
+
+	t.Run("comma after escaped backtick", func(t *testing.T) {
+		col, err := (&JSON{name: "test"}).parse(Type("JSON(`a\\`,b` Int64, c String)"), &ServerContext{})
+		require.NoError(t, err)
+		assert.Equal(t, []string{"a`,b", "c"}, col.typedPaths)
+	})
 }
