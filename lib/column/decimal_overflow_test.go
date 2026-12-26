@@ -91,3 +91,37 @@ func TestBigIntNegativeOverflowReturnsError(t *testing.T) {
 	err = col.AppendRow(*overflow)
 	assert.ErrorContains(t, err, "overflow")
 }
+
+// A value with more digits than the precision must be refused even when it fits the
+// storage integer: the server rejects it in INSERT ... VALUES.
+func TestDecimalPrecisionOverflowReturnsError(t *testing.T) {
+	tests := []struct {
+		chType   Type
+		maxValid string
+		overflow string
+	}{
+		{"Decimal(9, 0)", "999999999", "1000000000"},
+		{"Decimal(9, 2)", "9999999.99", "10000000"},
+		{"Decimal(18, 4)", "99999999999999.9999", "100000000000000"},
+		{"Decimal(38, 0)", "99999999999999999999999999999999999999", "100000000000000000000000000000000000000"},
+		{"Decimal(76, 10)", "999999999999999999999999999999999999999999999999999999999999999999.9999999999", "1000000000000000000000000000000000000000000000000000000000000000000"},
+	}
+
+	for _, tt := range tests {
+		t.Run(string(tt.chType), func(t *testing.T) {
+			col := &Decimal{}
+			_, err := col.parse(tt.chType)
+			require.NoError(t, err)
+
+			for _, s := range []string{tt.maxValid, "-" + tt.maxValid} {
+				require.NoError(t, col.AppendRow(decimal.RequireFromString(s)), s)
+			}
+
+			for _, s := range []string{tt.overflow, "-" + tt.overflow} {
+				assert.ErrorContains(t, col.AppendRow(decimal.RequireFromString(s)), "("+string(tt.chType)+"): more than", s)
+			}
+
+			assert.Equal(t, 2, col.Rows())
+		})
+	}
+}

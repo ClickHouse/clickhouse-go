@@ -43,14 +43,14 @@ func TestDecimal(t *testing.T) {
 		require.NoError(t, conn.Exec(ctx, ddl))
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO test_decimal")
 		require.NoError(t, err)
-		col7Input := "6.28"
+		col7Input := "0.28"
 		require.NoError(t, batch.Append(
 			decimal.New(25, 4),
 			decimal.New(30, 5),
 			decimal.New(35, 6),
 			decimal.New(135, 7),
 			decimal.New(256, 8),
-			"3.14",
+			"0.14",
 			&col7Input,
 		))
 		require.Equal(t, 1, batch.Rows())
@@ -70,8 +70,8 @@ func TestDecimal(t *testing.T) {
 		assert.True(t, decimal.New(35, 6).Equal(col3))
 		assert.True(t, decimal.New(135, 7).Equal(col4))
 		assert.True(t, decimal.New(256, 8).Equal(col5))
-		assert.True(t, decimal.RequireFromString("3.14").Equal(col6))
-		assert.True(t, decimal.RequireFromString("6.28").Equal(col7))
+		assert.True(t, decimal.RequireFromString("0.14").Equal(col6))
+		assert.True(t, decimal.RequireFromString("0.28").Equal(col7))
 	})
 }
 
@@ -151,12 +151,12 @@ func TestNullableDecimal(t *testing.T) {
 		require.NoError(t, conn.Exec(ctx, ddl))
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO test_decimal")
 		require.NoError(t, err)
-		col5Input := "6.28"
+		col5Input := "0.28"
 		require.NoError(t, batch.Append(
 			decimal.New(25, 0),
 			decimal.New(30, 0),
 			decimal.New(35, 0),
-			"3.14",
+			"0.14",
 			&col5Input,
 		))
 		require.Equal(t, 1, batch.Rows())
@@ -173,8 +173,8 @@ func TestNullableDecimal(t *testing.T) {
 		assert.True(t, decimal.New(30, 0).Equal(*col2))
 		assert.True(t, decimal.New(35, 0).Equal(*col3))
 		assert.True(t, decimal.New(35, 0).Equal(*col3))
-		assert.True(t, decimal.RequireFromString("3.14").Equal(*col4))
-		assert.True(t, decimal.RequireFromString("6.28").Equal(*col5))
+		assert.True(t, decimal.RequireFromString("0.14").Equal(*col4))
+		assert.True(t, decimal.RequireFromString("0.28").Equal(*col5))
 		require.NoError(t, conn.Exec(ctx, "TRUNCATE TABLE test_decimal"))
 		batch, err = conn.PrepareBatch(ctx, "INSERT INTO test_decimal")
 		require.NoError(t, err)
