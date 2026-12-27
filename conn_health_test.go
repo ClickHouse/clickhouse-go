@@ -24,7 +24,7 @@ func TestConnectHealthCheck_Healthy(t *testing.T) {
 
 func TestConnectHealthCheck_Closed(t *testing.T) {
 	conn := healthyMockConnect()
-	conn.setClosed()
+	require.NoError(t, conn.close())
 
 	err := conn.healthCheck()
 	require.Error(t, err)
