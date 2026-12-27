@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -504,6 +505,9 @@ func (c *connect) flush() error {
 		c.wroteBytes.Store(true)
 	}
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			c.closeOnQueryError(err)
+		}
 		return fmt.Errorf("write: %w", err)
 	}
 
@@ -513,6 +517,22 @@ func (c *connect) flush() error {
 
 	c.buffer.Reset()
 	return nil
+}
+
+func (c *connect) withWriteDeadline(ctx context.Context, send func() error) error {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return send()
+	}
+	if err := c.conn.SetWriteDeadline(deadline); err != nil {
+		return fmt.Errorf("set write deadline: %w", err)
+	}
+	sendErr := send()
+	if err := c.conn.SetWriteDeadline(time.Time{}); err != nil && sendErr == nil {
+		c.closeOnQueryError(err)
+		return fmt.Errorf("clear write deadline: %w", err)
+	}
+	return sendErr
 }
 
 // startReadWriteTimeout applies the configured read timeout to conn.

@@ -19,7 +19,9 @@ func (c *connect) asyncInsert(ctx context.Context, query string, wait bool, args
 		}
 	}
 
-	if err := c.sendQuery(query, &options); err != nil {
+	if err := c.withWriteDeadline(ctx, func() error {
+		return c.sendQuery(query, &options)
+	}); err != nil {
 		return err
 	}
 	return c.process(ctx, options.onProcess())

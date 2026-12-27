@@ -2,12 +2,10 @@ package clickhouse
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"slices"
-	"syscall"
 	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/column"
@@ -295,19 +293,33 @@ func (b *batch) Flush() error {
 			return err
 		}
 	}
-	if b.block.Rows() != 0 {
-		if err := b.conn.sendData(b.block, ""); err != nil {
-			// broken pipe/conn reset aren't generally recoverable on retry
-			if errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET) {
-				b.release(err)
-			}
-			return err
-		}
-		if b.closeOnFlush {
-			b.release(b.closeQuery())
-		}
+	if b.block.Rows() == 0 {
+		b.block.Reset()
+		return nil
+	}
+
+	writeCtx := b.ctx
+	if !b.closeOnFlush && writeCtx.Err() == context.DeadlineExceeded {
+		writeCtx = context.WithoutCancel(writeCtx)
+	}
+	if err := b.conn.withWriteDeadline(writeCtx, b.flushBlock); err != nil {
+		b.release(err)
+		return err
+	}
+	if b.closeOnFlush {
+		b.release(b.conn.process(b.ctx, b.onProcess))
+	}
+	return nil
+}
+
+func (b *batch) flushBlock() error {
+	if err := b.conn.sendData(b.block, ""); err != nil {
+		return err
 	}
 	b.block.Reset()
+	if b.closeOnFlush {
+		return b.conn.sendData(proto.NewBlock(), "")
+	}
 	return nil
 }
 
