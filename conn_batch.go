@@ -255,31 +255,33 @@ func (b *batch) Send() (err error) {
 
 func (b *batch) resetConnection() (err error) {
 	// acquire a new conn
-	if b.conn, err = b.connAcquire(b.ctx); err != nil {
+	conn, err := b.connAcquire(b.ctx)
+	if err != nil {
 		return err
 	}
-
 	defer func() {
-		b.released = false
+		if err != nil {
+			b.connRelease(conn, err)
+		}
 	}()
 
 	options := queryOptions(b.ctx)
 	options.applyBatchAsyncInsertSettings()
 	if deadline, ok := b.ctx.Deadline(); ok {
-		b.conn.conn.SetDeadline(deadline)
-		defer b.conn.conn.SetDeadline(time.Time{})
+		conn.conn.SetDeadline(deadline)
+		defer conn.conn.SetDeadline(time.Time{})
 	}
 
-	if err = b.conn.sendQuery(b.query, &options); err != nil {
-		b.release(err)
+	if err = conn.sendQuery(b.query, &options); err != nil {
 		return err
 	}
 
-	if _, err = b.conn.firstBlock(b.ctx, b.onProcess); err != nil {
-		b.release(err)
+	if _, err = conn.firstBlock(b.ctx, b.onProcess); err != nil {
 		return err
 	}
 
+	b.conn = conn
+	b.released = false
 	return nil
 }
 
