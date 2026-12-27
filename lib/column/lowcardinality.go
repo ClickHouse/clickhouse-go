@@ -1,6 +1,7 @@
 package column
 
 import (
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"math"
@@ -140,14 +141,33 @@ func (col *LowCardinality) AppendRow(v any) error {
 		col.append.keys = append(col.append.keys, 0)
 		return nil
 	}
+	// A driver.Valuer such as sql.NullString{} is NULL when Value returns nil.
+	// The null map of the inner Nullable column is off, so NULL must use key 0.
+	if valuer, ok := v.(driver.Valuer); ok && col.nullable {
+		value, err := valuer.Value()
+		if err != nil {
+			return err
+		}
+		if value == nil {
+			col.append.keys = append(col.append.keys, 0)
+			return nil
+		}
+	}
 	switch x := v.(type) {
 	case time.Time:
 		v = x.Truncate(time.Second)
+	case *time.Time:
+		v = x.Truncate(time.Second)
 	}
+	// Use the value that a pointer points to as the key, not the pointer address.
+	// A caller can reuse one pointer for rows with different values.
 	key := v
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.Elem().Comparable() {
+		key = rv.Elem().Interface()
+	}
 	// Float equality merges signed zero and cannot look up NaN. Use the wire
 	// representation so dictionary entries preserve both values and NaN payloads.
-	switch x := v.(type) {
+	switch x := key.(type) {
 	case float32:
 		key = struct{ bits uint32 }{math.Float32bits(x)}
 	case float64:
