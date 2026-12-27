@@ -61,3 +61,58 @@ func TestBatchAppendRowsSourceStreamError(t *testing.T) {
 	}
 	assert.Equal(t, 1, releaseCalls)
 }
+
+// https://github.com/ClickHouse/clickhouse-go/issues/2416
+func TestBatchResetConnectionFailureReleasesConnAndKeepsReleased(t *testing.T) {
+	writeErr := errors.New("write failed")
+	newFailingConn := func() *connect {
+		return newStdTestConnect(&scriptedNetConn{
+			Conn: &mockNetConn{},
+			writeFn: func([]byte) (int, error) {
+				return 0, writeErr
+			},
+		})
+	}
+
+	block := proto.NewBlock()
+	require.NoError(t, block.AddColumn("n", "UInt64"))
+	require.NoError(t, block.Append(uint64(1)))
+
+	var acquiredConns []*connect
+	var releasedConns []*connect
+	var releasedErr error
+
+	b := &batch{
+		ctx:      context.Background(),
+		query:    "INSERT INTO t (n)",
+		released: true,
+		block:    block,
+		connAcquire: func(context.Context) (*connect, error) {
+			c := newFailingConn()
+			acquiredConns = append(acquiredConns, c)
+			return c, nil
+		},
+		connRelease: func(c *connect, err error) {
+			releasedConns = append(releasedConns, c)
+			releasedErr = err
+		},
+	}
+
+	err := b.Flush()
+	require.ErrorIs(t, err, writeErr)
+	require.Len(t, acquiredConns, 1)
+	require.Len(t, releasedConns, 1, "acquired connection must be released when resetConnection fails")
+	assert.Same(t, acquiredConns[0], releasedConns[0])
+	assert.ErrorIs(t, releasedErr, writeErr)
+	assert.True(t, b.released, "batch must remain marked released so the next Flush retries resetConnection")
+	assert.Equal(t, 1, b.Rows(), "buffered rows must be preserved on failed Flush")
+
+	// A second Flush must re-enter resetConnection instead of writing to the failed connection.
+	err = b.Flush()
+	require.ErrorIs(t, err, writeErr)
+	require.Len(t, acquiredConns, 2)
+	require.Len(t, releasedConns, 2)
+	assert.Same(t, acquiredConns[1], releasedConns[1])
+	assert.True(t, b.released)
+	assert.Equal(t, 1, b.Rows())
+}
