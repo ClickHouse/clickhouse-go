@@ -12,6 +12,8 @@ import (
 // to escape and unescape special chars
 var colUnEscape = strings.NewReplacer("\\`", "`", "\\\\", "\\")
 
+const typeNameWhitespace = " \t\n\r\f\v"
+
 type Type string
 
 func (t Type) params() string {

@@ -32,8 +32,8 @@ func (col *Time64) parse(t Type) (_ Interface, err error) {
 	// it is treated as 3 (milliseconds)
 	precision := int64(3)
 
-	if strings.HasPrefix(string(t), "Time64(") {
-		params := strings.TrimSuffix(strings.TrimPrefix(string(t), "Time64("), ")")
+	if typeName := strings.TrimRight(string(t), typeNameWhitespace); strings.HasPrefix(typeName, "Time64(") {
+		params := strings.TrimSuffix(strings.TrimPrefix(typeName, "Time64("), ")")
 		precision, err = strconv.ParseInt(params, 10, 8)
 		if err != nil {
 			return nil, err
