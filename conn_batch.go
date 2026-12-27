@@ -259,9 +259,9 @@ func (b *batch) resetConnection() (err error) {
 		return err
 	}
 
-	defer func() {
-		b.released = false
-	}()
+	// Set this before the INSERT starts. If the INSERT fails, b.release then returns the
+	// connection, and the next call gets a new one.
+	b.released = false
 
 	options := queryOptions(b.ctx)
 	options.applyBatchAsyncInsertSettings()
