@@ -163,6 +163,7 @@ type (
 	// Notes:
 	// - After Send(), the batch is considered finalized (IsSent() becomes true). Create a new batch to send more rows.
 	// - For HTTP protocol, Flush() is currently a no-op. Use Send() to transmit buffered rows.
+	// - Native batches can flush automatically after a row interval with driver.WithFlushIntervalRows.
 	Batch interface {
 		Abort() error
 		Append(v ...any) error
