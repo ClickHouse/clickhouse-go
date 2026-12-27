@@ -165,6 +165,14 @@ func (col *LowCardinality) AppendRow(v any) error {
 	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.Elem().Comparable() {
 		key = rv.Elem().Interface()
 	}
+	// Float equality merges signed zero and cannot look up NaN. Use the wire
+	// representation so dictionary entries preserve both values and NaN payloads.
+	switch x := key.(type) {
+	case float32:
+		key = struct{ bits uint32 }{math.Float32bits(x)}
+	case float64:
+		key = struct{ bits uint64 }{math.Float64bits(x)}
+	}
 	idx, found := col.append.index[key]
 	if !found {
 		if err := col.index.AppendRow(v); err != nil {

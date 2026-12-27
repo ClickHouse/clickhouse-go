@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"math/rand"
+	"math/rand/v2"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -42,6 +42,7 @@ var (
 	ErrClusterSecretRequiresUsername = errors.New("clickhouse: cluster secret requires an explicit auth username so the impersonated user is never the implicit \"default\"")
 	ErrClusterSecretWithJWT          = errors.New("clickhouse: cluster secret cannot be combined with JWT authentication")
 	ErrFormatNativeUnsupported       = errors.New("clickhouse: QueryFormat and InsertFormat are only supported over the HTTP protocol, where the server converts every format; connect with Options{Protocol: clickhouse.HTTP} or an http:// DSN")
+	ErrHTTPRedirectNotAllowed        = errors.New("clickhouse: HTTP redirects are not allowed; configure the target endpoint directly")
 
 	errConnMaxLifetimeExceeded = errors.New("clickhouse: connection max lifetime exceeded")
 )
@@ -309,6 +310,11 @@ func (ch *clickhouse) dial(ctx context.Context) (conn nativeTransport, err error
 }
 
 func DefaultDialStrategy(ctx context.Context, connID int, opt *Options, dial Dial) (r DialResult, err error) {
+	var offset int
+	if opt.ConnOpenStrategy == ConnOpenRandom && len(opt.Addr) > 0 {
+		offset = rand.IntN(len(opt.Addr))
+	}
+
 	for i := range opt.Addr {
 		var num int
 		switch opt.ConnOpenStrategy {
@@ -317,8 +323,7 @@ func DefaultDialStrategy(ctx context.Context, connID int, opt *Options, dial Dia
 		case ConnOpenRoundRobin:
 			num = (connID + i) % len(opt.Addr)
 		case ConnOpenRandom:
-			random := rand.Int()
-			num = (random + i) % len(opt.Addr)
+			num = (offset + i) % len(opt.Addr)
 		}
 
 		if r, err = dial(ctx, opt.Addr[num], opt); err == nil {

@@ -28,7 +28,7 @@ func TestIssue1917_BigIntBindParameter(t *testing.T) {
 		// Int128/UInt128/Int256/UInt256 need a server that supports wide
 		// integers; skip (rather than fail) on older servers, matching the
 		// other big.Int tests (tests/bigint_test.go).
-		if !clickhouse_tests.CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip("wide integers (Int128/UInt128/Int256/UInt256) require ClickHouse 21.12+")
 		}
 
@@ -123,7 +123,7 @@ func TestIssue1917_BigIntBindParameter(t *testing.T) {
 		// Server-side query parameters ({name:Type}) declare the type, so the
 		// value is sent as a bare decimal and parsed exactly.
 		t.Run("server-side query parameter", func(t *testing.T) {
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 8, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 8, 0) {
 				t.Skip("server-side query parameters require ClickHouse 22.8+")
 			}
 			v := bigStr("170141183460469231731687303715884105727")

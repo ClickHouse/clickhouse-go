@@ -20,7 +20,7 @@ func TestIssue692(t *testing.T) {
 	require.NoError(t, err)
 	conn, err := clickhouse_std_tests.GetDSNConnection("issues", clickhouse.Native, useSSL, url.Values{})
 	require.NoError(t, err)
-	if !std.CheckMinServerVersion(conn, 21, 9, 0) {
+	if !std.CheckMinServerVersion(t, conn, 21, 9, 0) {
 		t.Skip(fmt.Errorf("unsupported clickhouse version"))
 		return
 	}

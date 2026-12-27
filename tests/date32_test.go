@@ -21,7 +21,7 @@ func TestDate32(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -156,7 +156,7 @@ func TestNullableDate32(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -217,7 +217,7 @@ func TestColumnarDate32(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -291,12 +291,12 @@ func TestDate32Flush(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
-		require.NoError(t, err)
 		defer func() {
 			conn.Exec(ctx, "DROP TABLE IF EXISTS date_32_flush")
 		}()
@@ -338,6 +338,7 @@ func TestDate32TZ(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE date32_tz (
@@ -347,7 +348,6 @@ func TestDate32TZ(t *testing.T) {
 		`
 		conn.Exec(ctx, "DROP TABLE date32_tz")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO date32_tz")
 		require.NoError(t, err)
 		require.NoError(t, batch.Append(
@@ -379,6 +379,7 @@ func TestCustomDateTime32(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
 		const ddl = `
 		CREATE TABLE date32_custom (
@@ -387,7 +388,6 @@ func TestCustomDateTime32(t *testing.T) {
 	`
 		conn.Exec(ctx, "DROP TABLE date32_custom")
 		require.NoError(t, conn.Exec(ctx, ddl))
-		require.NoError(t, err)
 		batch, err := conn.PrepareBatch(ctx, "INSERT INTO date32_custom")
 		require.NoError(t, err)
 		now := time.Now().UTC().Truncate(time.Hour)
@@ -454,12 +454,12 @@ func TestDate32Valuer(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, &clickhouse.Compression{
 			Method: clickhouse.CompressionLZ4,
 		})
+		require.NoError(t, err)
 		ctx := context.Background()
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
-		require.NoError(t, err)
 		defer func() {
 			conn.Exec(ctx, "DROP TABLE IF EXISTS date_32_valuer")
 		}()

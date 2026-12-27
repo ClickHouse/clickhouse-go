@@ -140,10 +140,10 @@ func asyncInsertAdmin(t *testing.T, env ClickHouseTestEnvironment, protocol clic
 	require.NoError(t, err)
 	t.Cleanup(func() { admin.Close() })
 
-	if !CheckMinServerServerVersion(admin, 22, 8, 0) {
+	if !CheckMinServerServerVersion(t, admin, 22, 8, 0) {
 		t.Skip("async insert profile events in `system.query_log` need ClickHouse 22.8+")
 	}
-	if tc.serverDefault && !CheckMinServerServerVersion(admin, 26, 2, 0) {
+	if tc.serverDefault && !CheckMinServerServerVersion(t, admin, 26, 2, 0) {
 		t.Skip("async insert is the server default on ClickHouse 26.2+")
 	}
 	return admin

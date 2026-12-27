@@ -115,41 +115,49 @@ func checkAllNamedArguments(args ...any) (bool, error) {
 
 // bindQuoteState tracks whether the scanner is currently inside a region of the
 // query where bind placeholders ('?', '$N', '@name') must NOT be substituted: a
-// quoted identifier (backtick or double quote), a string literal (single quote),
-// or a comment.
+// quoted identifier (backtick, double quote, or Unicode double quote “…”), a
+// string literal (single quote or Unicode single quote ‘…’), or a comment.
 //
-// ClickHouse comment syntax: single-line comments start with "--", "#" or "#!"
-// and run to the end of the line; block comments are delimited by "/*" and "*/"
-// and may be nested.
+// ClickHouse comment syntax: single-line comments start with "--", "//", "#"
+// or "#!" and run to the end of the line; block comments are delimited by "/*"
+// and "*/" and may be nested.
+//
+// ClickHouse 24.5+ also supports Unicode-quoted strings (‘…’, U+2018..U+2019)
+// and identifiers (“…”, U+201C..U+201D); inside them, neither backslash escapes
+// nor doubled quotes are recognized.
 type bindQuoteState struct {
-	inBacktick    bool
-	inSingle      bool
-	inDouble      bool
-	inLineComment bool
-	blockComment  int // nesting depth of /* */ comments (ClickHouse nests them)
+	inBacktick      bool
+	inSingle        bool
+	inDouble        bool
+	unicodeQuoteEnd byte // 0 inactive, 0x99 inside ‘…’, 0x9D inside “…”
+	inLineComment   bool
+	blockComment    int // nesting depth of /* */ comments (ClickHouse nests them)
+	afterHeredoc    int // index just after the last heredoc that skipHeredoc skipped
 }
 
 // inProtectedContext reports whether the current position is inside a quoted
 // identifier, string literal, or comment: any region where '?', '$N' and
 // '@name' markers are part of the query text rather than bind placeholders.
 func (s *bindQuoteState) inProtectedContext() bool {
-	return s.inBacktick || s.inSingle || s.inDouble || s.inLineComment || s.blockComment > 0
+	return s.inBacktick || s.inSingle || s.inDouble || s.unicodeQuoteEnd != 0 || s.inLineComment || s.blockComment > 0
 }
 
-// inIdentifierOrComment reports whether the current position is inside a quoted
-// identifier (backtick or double quote) or a comment. In these contexts the
-// query text is passed through untouched, including any backslash that precedes
-// a '?'. This is deliberately distinct from a single-quoted string literal,
-// where a "\?" is unescaped to a literal "?" for backward compatibility (see
+// preservesEscapedQuestion reports whether the current position is inside a
+// quoted identifier (backtick, double quote, or Unicode double quote), a
+// Unicode-quoted string literal, or a comment. In these contexts the query text
+// is passed through untouched, including any backslash that precedes a '?'.
+// This is deliberately distinct from an ASCII single-quoted string literal,
+// where "\?" is unescaped to a literal "?" for backward compatibility (see
 // bindPositional).
-func (s *bindQuoteState) inIdentifierOrComment() bool {
-	return s.inBacktick || s.inDouble || s.inLineComment || s.blockComment > 0
+func (s *bindQuoteState) preservesEscapedQuestion() bool {
+	return s.inBacktick || s.inDouble || s.unicodeQuoteEnd != 0 || s.inLineComment || s.blockComment > 0
 }
 
 // update consumes the byte at pos and advances the quote/comment state. It
 // returns the index of the last byte it consumed, which may be pos+1 when a
-// two-byte token (a doubled quote delimiter, "--", "/*" or "*/") is recognized
-// so the caller's loop skips the second byte. Doubled delimiters and backslash
+// two-byte token (a doubled quote delimiter, "--", "//", "/*" or "*/") or pos+2 when
+// a three-byte UTF-8 Unicode quote delimiter is recognized so the caller's loop
+// skips the remaining bytes. For ASCII quotes, doubled delimiters and backslash
 // escapes keep the scanner inside the current quoted context.
 func (s *bindQuoteState) update(query string, pos int) int {
 	switch {
@@ -188,6 +196,11 @@ func (s *bindQuoteState) update(query string, pos int) int {
 			}
 			s.inDouble = false
 		}
+	case s.unicodeQuoteEnd != 0:
+		if pos+2 < len(query) && query[pos] == 0xE2 && query[pos+1] == 0x80 && query[pos+2] == s.unicodeQuoteEnd {
+			s.unicodeQuoteEnd = 0
+			return pos + 2
+		}
 	default:
 		// Raw context: a backslash-escaped delimiter does not open anything.
 		if isEscaped(query, pos) {
@@ -200,10 +213,17 @@ func (s *bindQuoteState) update(query string, pos int) int {
 			s.inSingle = true
 		case query[pos] == '"':
 			s.inDouble = true
+		case query[pos] == 0xE2 && pos+2 < len(query) && query[pos+1] == 0x80 && (query[pos+2] == 0x98 || query[pos+2] == 0x9C):
+			s.unicodeQuoteEnd = query[pos+2] + 1
+			return pos + 2
 		case query[pos] == '#':
 			// "#" and "#!" both start a single-line comment.
 			s.inLineComment = true
 		case query[pos] == '-' && pos+1 < len(query) && query[pos+1] == '-':
+			s.inLineComment = true
+			return pos + 1
+		case query[pos] == '/' && pos+1 < len(query) && query[pos+1] == '/':
+			// "//" starts a single-line comment, like "--".
 			s.inLineComment = true
 			return pos + 1
 		case query[pos] == '/' && pos+1 < len(query) && query[pos+1] == '*':
@@ -212,6 +232,45 @@ func (s *bindQuoteState) update(query string, pos int) int {
 		}
 	}
 	return pos
+}
+
+// skipHeredoc returns the last byte of a complete dollar-quoted literal at pos,
+// or pos if there is none. heredocEnd finds the literal, as it does for
+// PrepareBatch, so both paths agree where a literal ends. It accepts empty and
+// numeric tags and requires a matching closing tag. The checks here are special
+// to binding: a literal does not start in a quoted region or a comment, after a
+// backslash, or inside a bare word.
+// Call this before recognizing placeholders: $1$ is a valid heredoc delimiter.
+func (s *bindQuoteState) skipHeredoc(query string, pos int) int {
+	if query[pos] != '$' || s.inProtectedContext() || isEscaped(query, pos) {
+		return pos
+	}
+	if s.inBareWord(query, pos) {
+		return pos
+	}
+	n := heredocEnd(query[pos:])
+	if n == 0 {
+		return pos
+	}
+	s.afterHeredoc = pos + n
+	return pos + n - 1
+}
+
+// inBareWord reports whether the $ at pos is part of a bare word such as b$c$.
+// The server lexer reads a bare word as one token: after its first word byte, it
+// takes all the word bytes and $ bytes that follow. A literal cannot start inside
+// a token. So the $ bytes that end at pos are part of a bare word only if a word
+// byte comes before them. A lone $ is a token of its own.
+// The closing tag of a literal ends its token, so the look-back stops at
+// afterHeredoc. This lets a literal start right after another one: $$a$$$t$?$t$.
+// A digit counts as a word byte here. The server ends a number before a $, so
+// this check is wider than the server for a number that comes before a $.
+func (s *bindQuoteState) inBareWord(query string, pos int) bool {
+	start := pos
+	for start > s.afterHeredoc && query[start-1] == '$' {
+		start--
+	}
+	return start > s.afterHeredoc && isNameChar(query[start-1])
 }
 
 func isEscaped(query string, pos int) bool {
@@ -238,6 +297,10 @@ func isNameChar(ch byte) bool {
 func bindParamsFormats(query string) (haveNumeric, havePositional bool) {
 	var state bindQuoteState
 	for i := 0; i < len(query); i++ {
+		if end := state.skipHeredoc(query, i); end > i {
+			i = end
+			continue
+		}
 		if !state.inProtectedContext() {
 			switch {
 			case query[i] == '?' && (i == 0 || query[i-1] != '\\'):
@@ -264,12 +327,15 @@ func bindPositional(tz *time.Location, query string, args ...any) (_ string, err
 	)
 
 	for i := 0; i < len(query); i++ {
-		// It's fine looping through the query string as bytes, because the (fixed) characters we're looking for
-		// are in the ASCII range to won't take up more than one byte.
+		if end := state.skipHeredoc(query, i); end > i {
+			i = end
+			continue
+		}
 		if query[i] == '?' {
-			// Inside identifier quotes or comments the text is passed through
-			// unchanged, including any backslash that precedes the '?'.
-			if state.inIdentifierOrComment() {
+			// Inside quoted identifiers, Unicode-quoted literals, or comments,
+			// the text is passed through unchanged, including any backslash
+			// that precedes the '?'.
+			if state.preservesEscapedQuestion() {
 				continue
 			}
 			if i > 0 && query[i-1] == '\\' {
@@ -293,7 +359,7 @@ func bindPositional(tz *time.Location, query string, args ...any) (_ string, err
 			if argIndex < len(args) {
 				v := args[argIndex]
 				if fn, ok := v.(std_driver.Valuer); ok {
-					if v, err = fn.Value(); err != nil {
+					if v, err = callValuerValue(fn); err != nil {
 						return "", err
 					}
 				}
@@ -340,7 +406,7 @@ func bindNumeric(tz *time.Location, query string, args ...any) (_ string, err er
 	)
 	for i, v := range args {
 		if fn, ok := v.(std_driver.Valuer); ok {
-			if v, err = fn.Value(); err != nil {
+			if v, err = callValuerValue(fn); err != nil {
 				return "", err
 			}
 		}
@@ -352,6 +418,10 @@ func bindNumeric(tz *time.Location, query string, args ...any) (_ string, err er
 	}
 
 	for i := 0; i < len(query); i++ {
+		if end := state.skipHeredoc(query, i); end > i {
+			i = end
+			continue
+		}
 		if !state.inProtectedContext() && query[i] == '$' && i+1 < len(query) && isDigit(query[i+1]) {
 			j := i + 2
 			for j < len(query) && isDigit(query[j]) {
@@ -380,6 +450,20 @@ func bindNumeric(tz *time.Location, query string, args ...any) (_ string, err er
 	return string(buf), nil
 }
 
+var valuerType = reflect.TypeOf((*std_driver.Valuer)(nil)).Elem()
+
+// callValuerValue returns vr.Value(), except that a nil pointer whose element
+// type implements driver.Valuer binds as NULL, as in database/sql: calling the
+// value-receiver method through the nil pointer would panic.
+func callValuerValue(vr std_driver.Valuer) (std_driver.Value, error) {
+	if rv := reflect.ValueOf(vr); rv.Kind() == reflect.Pointer &&
+		rv.IsNil() &&
+		rv.Type().Elem().Implements(valuerType) {
+		return nil, nil
+	}
+	return vr.Value()
+}
+
 func bindNamed(tz *time.Location, query string, args ...any) (_ string, err error) {
 	var (
 		lastMatchIndex = -1
@@ -393,7 +477,7 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 		case driver.NamedValue:
 			value := v.Value
 			if fn, ok := v.Value.(std_driver.Valuer); ok {
-				if value, err = fn.Value(); err != nil {
+				if value, err = callValuerValue(fn); err != nil {
 					return "", err
 				}
 			}
@@ -412,6 +496,10 @@ func bindNamed(tz *time.Location, query string, args ...any) (_ string, err erro
 	}
 
 	for i := 0; i < len(query); i++ {
+		if end := state.skipHeredoc(query, i); end > i {
+			i = end
+			continue
+		}
 		// A named placeholder is "@" followed by at least one name character, and
 		// only counts outside of quoted identifiers, string literals and comments.
 		if !state.inProtectedContext() && query[i] == '@' && i+1 < len(query) && isNameChar(query[i+1]) {

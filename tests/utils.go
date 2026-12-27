@@ -10,7 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
+	"math/rand/v2"
 	"net"
 	"net/url"
 	"os"
@@ -36,7 +36,6 @@ import (
 
 var testUUID = uuid.NewString()[0:12]
 var testTimestamp = time.Now().UnixMilli()
-var randSeed = time.Now().UnixNano()
 
 const defaultClickHouseVersion = "latest"
 
@@ -60,10 +59,10 @@ type ClickHouseTestEnvironment struct {
 	Container   testcontainers.Container `json:"-"`
 }
 
-func (env *ClickHouseTestEnvironment) setVersion() {
+func (env *ClickHouseTestEnvironment) setVersion() error {
 	useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	if err != nil {
-		panic(err)
+		return err
 	}
 	port := env.Port
 	var tlsConfig *tls.Config
@@ -73,7 +72,7 @@ func (env *ClickHouseTestEnvironment) setVersion() {
 	}
 	timeout, err := strconv.Atoi(GetEnv("CLICKHOUSE_DIAL_TIMEOUT", "10"))
 	if err != nil {
-		panic(err)
+		return err
 	}
 	conn, err := clickhouse.Open(&clickhouse.Options{
 		Addr:     []string{fmt.Sprintf("%s:%d", env.Host, port)},
@@ -87,16 +86,29 @@ func (env *ClickHouseTestEnvironment) setVersion() {
 		DialTimeout: time.Duration(timeout) * time.Second,
 	})
 	if err != nil {
-		panic(err)
+		return err
 	}
+	defer conn.Close()
 	v, err := conn.ServerVersion()
 	if err != nil {
-		panic(err)
+		return fmt.Errorf("get the server version of the test environment: %w", err)
 	}
 	env.Version = v.Version
+	return nil
 }
 
-func CheckMinServerServerVersion(conn driver.Conn, major, minor, patch uint64) bool {
+// CheckMinServerServerVersion reports whether the server of conn has at least the given
+// version. When the version request fails, it fails t and stops the test.
+func CheckMinServerServerVersion(t testing.TB, conn driver.Conn, major, minor, patch uint64) bool {
+	t.Helper()
+	ok, err := ServerVersionAtLeast(conn, major, minor, patch)
+	require.NoError(t, err, "failed to get the server version")
+	return ok
+}
+
+// ServerVersionAtLeast reports whether the server of conn has at least the given version.
+// It returns the error of the version request. Use it where no testing.TB is available.
+func ServerVersionAtLeast(conn driver.Conn, major, minor, patch uint64) (bool, error) {
 	var v *driver.ServerVersion
 	err := retryOnSessionLock(func() error {
 		var e error
@@ -104,13 +116,13 @@ func CheckMinServerServerVersion(conn driver.Conn, major, minor, patch uint64) b
 		return e
 	})
 	if err != nil {
-		panic(err)
+		return false, err
 	}
 	return proto.CheckMinVersion(proto.Version{
 		Major: major,
 		Minor: minor,
 		Patch: patch,
-	}, v.Version)
+	}, v.Version), nil
 }
 
 // HTTP test connections pin a per-test session_id (see getHTTPConnection) so that a
@@ -301,7 +313,9 @@ func CreateClickHouseTestEnvironment(testSet string) (ClickHouseTestEnvironment,
 		ContainerIP: ip,
 		Database:    GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	testEnv.setVersion()
+	if err := testEnv.setVersion(); err != nil {
+		return ClickHouseTestEnvironment{}, errors.Join(err, clickhouseContainer.Terminate(ctx))
+	}
 
 	fmt.Printf("ClickHouse %s ready: Container=%s Host=%s TCP=%d HTTP=%d SSL=%d HTTPS=%d \n",
 		testEnv.Version.String(), testEnv.ContainerID[:12], testEnv.Host, testEnv.Port, testEnv.HttpPort, testEnv.SslPort, testEnv.HttpsPort)
@@ -364,7 +378,9 @@ func GetExternalTestEnvironment(testSet string) (ClickHouseTestEnvironment, erro
 		Host:      GetEnv("CLICKHOUSE_HOST", "localhost"),
 		Database:  GetEnv("CLICKHOUSE_DATABASE", getDatabaseName(testSet)),
 	}
-	env.setVersion()
+	if err := env.setVersion(); err != nil {
+		return ClickHouseTestEnvironment{}, err
+	}
 	return env, nil
 }
 
@@ -518,7 +534,11 @@ func GetConnectionWithOptions(options *clickhouse.Options) (driver.Conn, error) 
 		return nil, err
 	}
 	defer conn.Close()
-	if CheckMinServerServerVersion(conn, 22, 8, 0) {
+	ok, err := ServerVersionAtLeast(conn, 22, 8, 0)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		options.Settings["database_replicated_enforce_synchronous_settings"] = "1"
 	}
 	options.Settings["insert_quorum"], err = strconv.Atoi(GetEnv("CLICKHOUSE_QUORUM_INSERT", "1"))
@@ -849,8 +869,6 @@ func IsSetInEnv(key string) bool {
 	return ok
 }
 
-var src = rand.NewSource(time.Now().UnixNano())
-
 const letterBytes = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
 const numberBytes = "123456789"
 const (
@@ -868,14 +886,14 @@ func RandIntString(n int) string {
 }
 
 func RandIPv4() net.IP {
-	return net.IPv4(uint8(rand.Int()), uint8(rand.Int()), uint8(rand.Int()), uint8(rand.Int())).To4()
+	return net.IPv4(uint8(rand.IntN(256)), uint8(rand.IntN(256)), uint8(rand.IntN(256)), uint8(rand.IntN(256))).To4()
 }
 
 func RandIPv6() net.IP {
 	size := 16
 	ip := make([]byte, size)
 	for i := 0; i < size; i++ {
-		ip[i] = byte(rand.Intn(256))
+		ip[i] = byte(rand.IntN(256))
 	}
 	return net.IP(ip).To16()
 }
@@ -883,10 +901,10 @@ func RandIPv6() net.IP {
 func randString(n int, bytes string) string {
 	sb := strings.Builder{}
 	sb.Grow(n)
-	// A src.Int63() generates 63 random bits, enough for letterIdxMax characters!
-	for i, cache, remain := n-1, src.Int63(), letterIdxMax; i >= 0; {
+	// A rand.Int64() generates 63 random bits, enough for letterIdxMax characters!
+	for i, cache, remain := n-1, rand.Int64(), letterIdxMax; i >= 0; {
 		if remain == 0 {
-			cache, remain = src.Int63(), letterIdxMax
+			cache, remain = rand.Int64(), letterIdxMax
 		}
 		if idx := int(cache & letterIdxMask); idx < len(bytes) {
 			sb.WriteByte(bytes[idx])
@@ -1134,13 +1152,7 @@ func OptionsToDSN(o *clickhouse.Options) string {
 	return u.String()
 }
 
-func ResetRandSeed() {
-	rand.Seed(randSeed)
-}
-
 func Runtime(m *testing.M, ts string) (exitCode int) {
-	ResetRandSeed()
-	fmt.Printf("using random seed %d for %s tests\n", randSeed, ts)
 
 	useDocker, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_DOCKER", "true"))
 	if err != nil {

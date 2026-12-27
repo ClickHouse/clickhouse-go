@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -163,6 +164,25 @@ func TestLowCardinalityAppendRowReusedPointer(t *testing.T) {
 		for i, offset := range offsets {
 			expected := start.Add(offset).Truncate(time.Second)
 			assert.Equal(t, expected.Unix(), decoded.Row(i, false).(time.Time).Unix(), "row %d", i)
+		}
+	})
+
+	t.Run("*float64", func(t *testing.T) {
+		// A pointer to a float uses the bits of the float as the key, as a float does.
+		col, err := Type("LowCardinality(Float64)").Column("test", nil)
+		require.NoError(t, err)
+		expected := []float64{1.5, 0, math.Copysign(0, -1), math.NaN(), 2.5, math.NaN(), 1.5}
+		var v float64
+		for _, value := range expected {
+			v = value
+			require.NoError(t, col.AppendRow(&v))
+		}
+		require.NoError(t, col.AppendRow(2.5))
+		assert.Len(t, col.(*LowCardinality).append.index, 5)
+
+		decoded := encodeDecodeColumn(t, col)
+		for i, value := range append(expected, 2.5) {
+			assert.Equal(t, math.Float64bits(value), math.Float64bits(decoded.Row(i, false).(float64)), "row %d", i)
 		}
 	})
 

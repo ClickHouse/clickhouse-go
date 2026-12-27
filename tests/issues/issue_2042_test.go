@@ -28,7 +28,7 @@ func Test2042(t *testing.T) {
 			t.Cleanup(func() { conn.Close() })
 			ctx := context.Background()
 			// https://github.com/ClickHouse/ClickHouse/pull/36544
-			if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 5, 0) {
+			if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 				t.Skip(fmt.Errorf("unsupported clickhouse version"))
 				return
 			}

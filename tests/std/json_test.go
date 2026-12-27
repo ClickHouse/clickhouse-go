@@ -25,7 +25,7 @@ func setupJSONTest(t *testing.T) *sql.DB {
 	})
 	require.NoError(t, err)
 
-	if !CheckMinServerVersion(conn, 24, 8, 0) {
+	if !CheckMinServerVersion(t, conn, 24, 8, 0) {
 		t.Skip(fmt.Errorf("unsupported clickhouse version for JSON type"))
 		return nil
 	}
@@ -36,7 +36,7 @@ func setupJSONTest(t *testing.T) *sql.DB {
 		return nil
 	}
 
-	if CheckMinServerVersion(conn, 25, 6, 0) {
+	if CheckMinServerVersion(t, conn, 25, 6, 0) {
 		_, err = conn.ExecContext(context.Background(), "SET output_format_native_use_flattened_dynamic_and_json_serialization = 1")
 		if err != nil {
 			t.Fatal(err)
@@ -254,7 +254,7 @@ func TestJSONString(t *testing.T) {
 	ctx := context.Background()
 	conn := setupJSONTest(t)
 
-	if !CheckMinServerVersion(conn, 24, 10, 0) {
+	if !CheckMinServerVersion(t, conn, 24, 10, 0) {
 		t.Skip("JSON strings not supported")
 	}
 
@@ -345,7 +345,7 @@ func TestJSONStringScanTypes(t *testing.T) {
 	ctx := context.Background()
 	conn := setupJSONTest(t)
 
-	if !CheckMinServerVersion(conn, 24, 10, 0) {
+	if !CheckMinServerVersion(t, conn, 24, 10, 0) {
 		t.Skip("JSON strings not supported")
 	}
 
@@ -382,7 +382,7 @@ func TestJSONNullableObjectScan(t *testing.T) {
 	ctx := context.Background()
 	conn := setupJSONTest(t)
 
-	if !CheckMinServerVersion(conn, 25, 2, 0) {
+	if !CheckMinServerVersion(t, conn, 25, 2, 0) {
 		t.Skip("Nullable(JSON) unsupported")
 	}
 
@@ -405,7 +405,7 @@ func TestJSONNullableStringScan(t *testing.T) {
 	ctx := context.Background()
 	conn := setupJSONTest(t)
 
-	if !CheckMinServerVersion(conn, 25, 2, 0) {
+	if !CheckMinServerVersion(t, conn, 25, 2, 0) {
 		t.Skip("Nullable(JSON) unsupported")
 	}
 

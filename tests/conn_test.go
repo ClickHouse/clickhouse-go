@@ -60,18 +60,11 @@ func TestConnFailoverRoundRobin(t *testing.T) {
 }
 
 func TestConnFailoverRandom(t *testing.T) {
-	t.Skip("Go 1.25 math/random changes")
-	//rand.Seed(85206178671753423)
-	//defer ResetRandSeed()
 	testConnFailover(t, clickhouse.ConnOpenRandom)
 }
 
 func testConnFailover(t *testing.T, connOpenStrategy clickhouse.ConnOpenStrategy) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
-		if connOpenStrategy == clickhouse.ConnOpenRandom {
-			SkipOnHTTP(t, protocol, "random seed")
-		}
-
 		env, err := GetNativeTestEnvironment()
 		require.NoError(t, err)
 		useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
@@ -351,8 +344,8 @@ func TestEmptyDatabaseConfig(t *testing.T) {
 		TLS: tlsConfig,
 	}
 	conn, err := GetConnectionWithOptions(options)
-	defer conn.Close()
 	require.NoError(t, err)
+	defer conn.Close()
 
 	// Setup
 	err = conn.Exec(context.Background(), `DROP DATABASE IF EXISTS "default"`)
@@ -365,8 +358,8 @@ func TestEmptyDatabaseConfig(t *testing.T) {
 	}()
 
 	anotherConn, err := GetConnectionWithOptions(options)
-	defer anotherConn.Close()
 	require.NoError(t, err)
+	defer anotherConn.Close()
 	err = anotherConn.Ping(context.Background())
 	require.NoError(t, err)
 }
@@ -511,7 +504,7 @@ func TestFreeBufOnConnRelease(t *testing.T) {
 	conn, err := GetConnectionWithOptions(&clickhouse.Options{
 		Addr: []string{fmt.Sprintf("%s:%d", env.Host, port)},
 		Auth: clickhouse.Auth{
-			Database: "default",
+			Database: env.Database,
 			Username: env.Username,
 			Password: env.Password,
 		},
@@ -525,6 +518,10 @@ func TestFreeBufOnConnRelease(t *testing.T) {
 		MaxIdleConns: 1,
 	})
 	require.NoError(t, err)
+
+	var database string
+	require.NoError(t, conn.QueryRow(context.Background(), "SELECT currentDatabase()").Scan(&database))
+	require.Equal(t, env.Database, database)
 
 	require.NoError(t, conn.Exec(context.Background(), "DROP TABLE IF EXISTS TestFreeBufOnConnRelease"))
 	err = conn.Exec(context.Background(), "CREATE TABLE TestFreeBufOnConnRelease (Col1 String) Engine MergeTree() ORDER BY tuple()")

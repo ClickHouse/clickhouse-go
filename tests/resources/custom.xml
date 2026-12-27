@@ -34,6 +34,12 @@
     <display_name>clickhouse</display_name>
     <custom_settings_prefixes>custom_</custom_settings_prefixes>
 
+    <!-- Keep the memory limit of the server fixed. A server of 26.8 or later lowers its limit while it
+         runs to (its own memory + the available memory of the host) * max_server_memory_usage_to_ram_ratio.
+         The test packages run at the same time, each with its own server, so one test that uses
+         much memory lowers the limit of every server. A server that does not know this key ignores it. -->
+    <memory_worker_dynamic_hard_limit>0</memory_worker_dynamic_hard_limit>
+
     <!-- Interserver-secret test fixture. -->
     <remote_servers>
         <test_cluster_secret>
