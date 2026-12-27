@@ -460,33 +460,11 @@ func (r *stdRows) Next(dest []driver.Value) error {
 	}
 	if r.rows.Next() {
 		for i := range dest {
-			nullable, ok := r.ColumnTypeNullable(i)
-			switch value := r.rows.block.Columns[i].Row(r.rows.row-1, nullable && ok).(type) {
-			case driver.Valuer:
-				v, err := value.Value()
-				if err != nil {
-					r.logger.Error("next row error", slog.Any("error", err))
-					return err
-				}
-				dest[i] = v
-			default:
-				// We don't know what is the destination type at this stage,
-				// but destination type might be a sql.Null* type that expects to receive a value
-				// instead of a pointer to a value. ClickHouse-go returns pointers to values for nullable columns.
-				//
-				// This is a compatibility layer to make sure that the driver works with the standard library.
-				// Due to reflection used it has a performance cost.
-				if nullable {
-					if value == nil {
-						dest[i] = nil
-						continue
-					}
-					rv := reflect.ValueOf(value)
-					value = rv.Elem().Interface()
-				}
-
-				dest[i] = value
+			value, err := r.columnValue(i)
+			if err != nil {
+				return err
 			}
+			dest[i] = value
 		}
 		return nil
 	}
@@ -495,6 +473,35 @@ func (r *stdRows) Next(dest []driver.Value) error {
 		return err
 	}
 	return io.EOF
+}
+
+// columnValue returns the driver.Value of column i in the current row.
+func (r *stdRows) columnValue(i int) (driver.Value, error) {
+	nullable, ok := r.ColumnTypeNullable(i)
+	switch value := r.rows.block.Columns[i].Row(r.rows.row-1, nullable && ok).(type) {
+	case driver.Valuer:
+		v, err := value.Value()
+		if err != nil {
+			r.logger.Error("next row error", slog.Any("error", err))
+			return nil, err
+		}
+		return v, nil
+	default:
+		// We don't know what is the destination type at this stage,
+		// but destination type might be a sql.Null* type that expects to receive a value
+		// instead of a pointer to a value. ClickHouse-go returns pointers to values for nullable columns.
+		//
+		// This is a compatibility layer to make sure that the driver works with the standard library.
+		// Due to reflection used it has a performance cost.
+		if nullable {
+			if value == nil {
+				return nil, nil
+			}
+			rv := reflect.ValueOf(value)
+			value = rv.Elem().Interface()
+		}
+		return value, nil
+	}
 }
 
 func (r *stdRows) HasNextResultSet() bool {
