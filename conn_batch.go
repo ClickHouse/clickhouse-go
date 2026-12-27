@@ -60,6 +60,8 @@ func (c *connect) prepareBatch(ctx context.Context, release nativeTransportRelea
 		ctx:          ctx,
 		query:        query,
 		conn:         c,
+		structMap:    c.structMap,
+		logger:       c.logger,
 		block:        block,
 		released:     false,
 		connRelease:  connRelease,
@@ -80,6 +82,8 @@ type batch struct {
 	ctx          context.Context
 	query        string
 	conn         *connect
+	structMap    *structMap
+	logger       *slog.Logger
 	sent         bool // sent signalize that batch is send to ClickHouse.
 	released     bool // released signalize that conn was returned to pool and can't be used.
 	closeOnFlush bool // closeOnFlush signalize that batch should close query and release conn when use Flush
@@ -135,10 +139,14 @@ func (b *batch) Append(v ...any) error {
 func (b *batch) appendRowsBlocks(r *rows) error {
 	var lastReadLock *proto.Block
 	var blockNum int
+	logger := b.logger
+	if logger == nil && b.conn != nil {
+		logger = b.conn.logger
+	}
 
 	for r.Next() {
-		if lastReadLock == nil { // make sure the first block is logged
-			b.conn.logger.Debug("batch: appending rows block", slog.Int("block_num", blockNum))
+		if lastReadLock == nil && logger != nil { // make sure the first block is logged
+			logger.Debug("batch: appending rows block", slog.Int("block_num", blockNum))
 		}
 
 		// rows.Next() will read the next block from the server only if the current block is empty
@@ -149,7 +157,9 @@ func (b *batch) appendRowsBlocks(r *rows) error {
 				return err
 			}
 			blockNum++
-			b.conn.logger.Debug("batch: appending rows block", slog.Int("block_num", blockNum))
+			if logger != nil {
+				logger.Debug("batch: appending rows block", slog.Int("block_num", blockNum))
+			}
 		}
 
 		b.block = r.block
@@ -168,7 +178,15 @@ func (b *batch) AppendStruct(v any) error {
 	if b.err != nil {
 		return b.err
 	}
-	values, err := b.conn.structMap.Map("AppendStruct", b.block.ColumnsNames(), v, false)
+	sm := b.structMap
+	if sm == nil && b.conn != nil {
+		sm = b.conn.structMap
+	}
+	if sm == nil {
+		sm = &structMap{}
+		b.structMap = sm
+	}
+	values, err := sm.Map("AppendStruct", b.block.ColumnsNames(), v, false)
 	if err != nil {
 		return err
 	}
@@ -255,9 +273,11 @@ func (b *batch) Send() (err error) {
 
 func (b *batch) resetConnection() (err error) {
 	// acquire a new conn
-	if b.conn, err = b.connAcquire(b.ctx); err != nil {
+	conn, err := b.connAcquire(b.ctx)
+	if err != nil {
 		return err
 	}
+	b.conn = conn
 
 	defer func() {
 		b.released = false
