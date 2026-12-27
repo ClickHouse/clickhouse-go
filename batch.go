@@ -3,6 +3,7 @@ package clickhouse
 import (
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -32,8 +33,9 @@ var extractInsertSettingsMatch = regexp.MustCompile(`(?is)\s*\b(SETTINGS\s+\w+\s
 
 // splitColumnsRespectingQuotes splits an INSERT column list on commas that are
 // outside backtick- or double-quoted identifiers, so a name such as
-// `my_weird,col2` stays intact. Escaped quote characters inside an identifier
-// (doubled or backslash-escaped) are not supported.
+// `my_weird,col2` stays intact. A quote character inside an identifier may be
+// doubled or backslash-escaped; both stay inside the identifier. The text is
+// returned as written; decodeColumnName decodes the escapes.
 // See https://clickhouse.com/docs/en/sql-reference/syntax#identifiers
 func splitColumnsRespectingQuotes(columnsStr string) []string {
 	var columns []string
@@ -44,11 +46,33 @@ func splitColumnsRespectingQuotes(columnsStr string) []string {
 	for i := 0; i < len(columnsStr); i++ {
 		c := columnsStr[i]
 
+		if (inBacktick || inDoubleQuote) && c == '\\' && i+1 < len(columnsStr) {
+			// A backslash escapes the next byte, so an escaped quote does not end
+			// the identifier.
+			current.WriteByte(c)
+			i++
+			current.WriteByte(columnsStr[i])
+			continue
+		}
+
 		switch {
 		case c == '`' && !inDoubleQuote:
+			if inBacktick && i+1 < len(columnsStr) && columnsStr[i+1] == '`' {
+				// SQL-style doubled quote: stay inside the identifier.
+				current.WriteByte(c)
+				i++
+				current.WriteByte(columnsStr[i])
+				continue
+			}
 			inBacktick = !inBacktick
 			current.WriteByte(c)
 		case c == '"' && !inBacktick:
+			if inDoubleQuote && i+1 < len(columnsStr) && columnsStr[i+1] == '"' {
+				current.WriteByte(c)
+				i++
+				current.WriteByte(columnsStr[i])
+				continue
+			}
 			inDoubleQuote = !inDoubleQuote
 			current.WriteByte(c)
 		case c == ',' && !inBacktick && !inDoubleQuote:
@@ -64,6 +88,108 @@ func splitColumnsRespectingQuotes(columnsStr string) []string {
 	}
 
 	return columns
+}
+
+// decodeColumnName removes the quotes around the parts of a column name and
+// decodes the escapes inside them the way ClickHouse does for quoted
+// identifiers (readBackQuotedStringWithSQLStyle /
+// readDoubleQuotedStringWithSQLStyle via parseComplexEscapeSequence): a
+// doubled quote character becomes one quote, and backslash escapes follow the
+// string-literal rules. An unrecognized escape keeps its backslash.
+// A name without quotes is returned as is, and a compound name such as
+// `a`.`b` becomes a.b.
+// See https://clickhouse.com/docs/en/sql-reference/syntax#identifiers
+func decodeColumnName(col string) string {
+	var out strings.Builder
+	var quote byte
+	for i := 0; i < len(col); i++ {
+		c := col[i]
+		if quote == 0 {
+			if c == '`' || c == '"' {
+				quote = c
+			} else {
+				out.WriteByte(c)
+			}
+			continue
+		}
+
+		switch {
+		case c == quote:
+			if i+1 < len(col) && col[i+1] == quote {
+				out.WriteByte(quote)
+				i++
+			} else {
+				quote = 0
+			}
+		case c == '\\' && i+1 < len(col):
+			i++
+			appendDecodedEscape(&out, col, &i)
+		default:
+			out.WriteByte(c)
+		}
+	}
+	return out.String()
+}
+
+// appendDecodedEscape writes the ClickHouse meaning of the escape that starts
+// at col[*i] (the byte after a backslash). *i is advanced when the escape
+// consumes more than one byte (\xHH).
+func appendDecodedEscape(out *strings.Builder, col string, i *int) {
+	e := col[*i]
+	switch e {
+	case 'x':
+		if *i+2 < len(col) {
+			if b, err := strconv.ParseUint(col[*i+1:*i+3], 16, 8); err == nil {
+				out.WriteByte(byte(b))
+				*i += 2
+				return
+			}
+		}
+		// Incomplete or invalid hex: keep the backslash and what follows, as
+		// written, so a later SortColumns match can still be diagnosed clearly.
+		out.WriteString(`\x`)
+		return
+	case 'N':
+		// Reserved: \N is removed (SELECT 'a\Nb' → ab).
+		return
+	}
+
+	decoded := decodeEscapeChar(e)
+	// Match parseComplexEscapeSequence: keep the backslash unless the decoded
+	// byte is a quote/backslash, '/', '=', or an ASCII control character.
+	if decoded != '\\' && decoded != '\'' && decoded != '"' && decoded != '`' &&
+		decoded != '/' && decoded != '=' && decoded >= 32 {
+		out.WriteByte('\\')
+	}
+	out.WriteByte(decoded)
+}
+
+// decodeEscapeChar maps the character after a backslash to the byte it stands
+// for, matching ClickHouse's parseEscapeSequence. Characters with no named
+// meaning are returned unchanged (the caller decides whether to keep `\`).
+func decodeEscapeChar(c byte) byte {
+	switch c {
+	case 'a':
+		return '\a'
+	case 'b':
+		return '\b'
+	case 'e':
+		return 0x1b
+	case 'f':
+		return '\f'
+	case 'n':
+		return '\n'
+	case 'r':
+		return '\r'
+	case 't':
+		return '\t'
+	case 'v':
+		return '\v'
+	case '0':
+		return 0
+	default:
+		return c
+	}
 }
 
 func extractNormalizedInsertQueryAndColumns(query string) (normalizedQuery string, tableName string, columns []string, err error) {
@@ -112,7 +238,7 @@ func extractInsertQueryComponents(query string) (insertStmt string, tableName st
 		// refers to https://clickhouse.com/docs/en/sql-reference/syntax#identifiers
 		// we can use identifiers with double quotes or backticks, for example: "id", `id`, but not both, like `"id"`.
 		for _, col := range rawColumns {
-			columns = append(columns, strings.ReplaceAll(strings.Trim(strings.TrimSpace(col), "\""), "`", ""))
+			columns = append(columns, decodeColumnName(strings.TrimSpace(col)))
 		}
 	}
 
