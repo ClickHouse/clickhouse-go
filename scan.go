@@ -15,7 +15,7 @@ type scanSelectQueryFunc func(ctx context.Context, query string, args ...any) (d
 
 func scanSelect(queryFunc scanSelectQueryFunc, ctx context.Context, dest any, query string, args ...any) error {
 	value := reflect.ValueOf(dest)
-	if value.Kind() != reflect.Ptr {
+	if value.Kind() != reflect.Pointer {
 		return &OpError{
 			Op:  "Select",
 			Err: errors.New("must pass a pointer, not a value, to Select destination"),
