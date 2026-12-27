@@ -21,7 +21,9 @@ func (c *connect) query(ctx context.Context, release nativeTransportRelease, que
 		return nil, err
 	}
 
-	if err = c.sendQuery(body, &options); err != nil {
+	if err = c.withWriteDeadline(ctx, func() error {
+		return c.sendQuery(body, &options)
+	}); err != nil {
 		release(c, err)
 		return nil, err
 	}
