@@ -97,18 +97,16 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 	for _, typePart := range typeParts {
 		typePart = strings.TrimSpace(typePart)
 
-		if strings.HasPrefix(typePart, "max_dynamic_paths=") {
-			v := strings.TrimPrefix(typePart, "max_dynamic_paths=")
-			if maxPaths, err := strconv.Atoi(v); err == nil {
+		if maxPaths, ok, matched := parseJSONIntParam(typePart, "max_dynamic_paths"); matched {
+			if ok {
 				c.maxDynamicPaths = maxPaths
 			}
 
 			continue
 		}
 
-		if strings.HasPrefix(typePart, "max_dynamic_types=") {
-			v := strings.TrimPrefix(typePart, "max_dynamic_types=")
-			if maxTypes, err := strconv.Atoi(v); err == nil {
+		if maxTypes, ok, matched := parseJSONIntParam(typePart, "max_dynamic_types"); matched {
+			if ok {
 				c.maxDynamicTypes = maxTypes
 			}
 
@@ -153,6 +151,21 @@ func (c *JSON) parse(t Type, sc *ServerContext) (_ *JSON, err error) {
 	}
 
 	return c, nil
+}
+
+// parseJSONIntParam parses a JSON type parameter of the form "<paramName> = <int>"
+// allowing optional whitespace around '='.
+func parseJSONIntParam(typePart, paramName string) (val int, ok bool, matched bool) {
+	if !strings.HasPrefix(typePart, paramName) {
+		return 0, false, false
+	}
+	rest := strings.TrimSpace(typePart[len(paramName):])
+	if !strings.HasPrefix(rest, "=") {
+		return 0, false, false
+	}
+	v := strings.TrimSpace(rest[1:])
+	n, err := strconv.Atoi(v)
+	return n, err == nil, true
 }
 
 func (c *JSON) hasTypedPath(path string) bool {
