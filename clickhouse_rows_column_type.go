@@ -38,8 +38,28 @@ func (r *rows) ColumnTypes() []driver.ColumnType {
 			name:     r.columns[i],
 			chType:   string(c.Type()),
 			nullable: nullable,
-			scanType: c.ScanType(),
+			scanType: r.columnScanType(i),
 		})
 	}
 	return types
+}
+
+func (r *rows) columnScanType(idx int) reflect.Type {
+	col := r.block.Columns[idx]
+	if r.block.Rows() == 0 {
+		// The native header has no serialization prefix. Only the first data
+		// block tells us whether JSON is encoded as objects or strings.
+		// HasData buffers that block without advancing the row cursor.
+		for {
+			wrapper, ok := col.(interface{ Base() column.Interface })
+			if !ok {
+				break
+			}
+			col = wrapper.Base()
+		}
+		if _, ok := col.(*column.JSON); ok {
+			r.HasData()
+		}
+	}
+	return r.block.Columns[idx].ScanType()
 }
