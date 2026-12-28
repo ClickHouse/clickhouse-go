@@ -55,30 +55,37 @@ func (o *stdConnOpener) Connect(ctx context.Context) (_ driver.Conn, err error) 
 		}
 	}
 
-	if len(o.opt.Addr) == 0 {
+	// Bound the SRV lookup by DialTimeout, as the native acquire path does.
+	resolveCtx, cancel := context.WithTimeout(ctx, o.opt.DialTimeout)
+	addrs, err := resolveAddr(resolveCtx, o.opt)
+	cancel()
+	if err != nil {
+		return nil, err
+	}
+	if len(addrs) == 0 {
 		return nil, ErrAcquireConnNoAddress
 	}
 
 	var offset int
 	if o.opt.ConnOpenStrategy == ConnOpenRandom {
-		offset = rand.IntN(len(o.opt.Addr))
+		offset = rand.IntN(len(addrs))
 	}
 
-	for i := range o.opt.Addr {
+	for i := range addrs {
 		var num int
 		switch o.opt.ConnOpenStrategy {
 		case ConnOpenInOrder:
 			num = i
 		case ConnOpenRoundRobin:
-			num = (connID + i) % len(o.opt.Addr)
+			num = (connID + i) % len(addrs)
 		case ConnOpenRandom:
-			num = (offset + i) % len(o.opt.Addr)
+			num = (offset + i) % len(addrs)
 		}
-		if conn, err = dialFunc(ctx, o.opt.Addr[num], connID, o.opt); err == nil {
+		if conn, err = dialFunc(ctx, addrs[num], connID, o.opt); err == nil {
 			// Create a logger with connection-specific context
 			connLogger := o.logger.With(
 				slog.Int("conn_num", num),
-				slog.String("addr", o.opt.Addr[num]),
+				slog.String("addr", addrs[num]),
 			)
 			return &stdDriver{
 				conn:   conn,
@@ -86,7 +93,7 @@ func (o *stdConnOpener) Connect(ctx context.Context) (_ driver.Conn, err error) 
 			}, nil
 		} else {
 			o.logger.Error("connection error",
-				slog.String("addr", o.opt.Addr[num]),
+				slog.String("addr", addrs[num]),
 				slog.Int("conn_id", connID),
 				slog.Any("error", err))
 		}
