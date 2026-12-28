@@ -332,7 +332,7 @@ func TestNamedTupleNested(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -422,7 +422,7 @@ func TestNamedTupleWithNullableFields(t *testing.T) {
 		ctx := context.Background()
 		require.NoError(t, err)
 		// https://github.com/ClickHouse/ClickHouse/pull/36544
-		if !CheckMinServerServerVersion(conn, 22, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 22, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -451,7 +451,8 @@ func TestNamedTupleWithNullableFields(t *testing.T) {
 				"age":  uint8(7),
 			}
 		)
-		require.NoError(t, batch.Append(nullData, valueData))
+		require.NoError(t, batch.Append(nullData))
+		require.NoError(t, batch.Append(valueData))
 		require.Equal(t, 2, batch.Rows())
 		require.NoError(t, batch.Send())
 
