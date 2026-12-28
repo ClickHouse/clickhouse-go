@@ -190,7 +190,7 @@ func (r *exceptionScanReader) safeLen() int {
 	if i := bytes.Index(tail, exceptionFrame); i >= 0 {
 		// A complete marker whose tag bytes are still in flight: serve
 		// everything before it, hold the candidate.
-		return r.scanOffset + i
+		return r.blockStart(r.scanOffset + i)
 	}
 	holdback := len(exceptionFrame) - 1
 	if holdback > len(tail) {
@@ -198,25 +198,38 @@ func (r *exceptionScanReader) safeLen() int {
 	}
 	for k := holdback; k > 0; k-- {
 		if bytes.Equal(tail[len(tail)-k:], exceptionFrame[:k]) {
-			return len(r.pending) - k
+			return r.blockStart(len(r.pending) - k)
 		}
 	}
-	return len(r.pending)
+	if r.tag != "" && bytes.HasSuffix(r.pending, []byte("\r")) {
+		return len(r.pending) - 1
+	}
+	return r.blockStart(len(r.pending))
+}
+
+// blockStart returns where an exception block whose marker starts at i
+// begins: a tagged server writes "\r\n" before the marker.
+func (r *exceptionScanReader) blockStart(i int) int {
+	if r.tag != "" && bytes.HasSuffix(r.pending[:i], []byte("\r\n")) {
+		return i - 2
+	}
+	return i
 }
 
 // captureException truncates pending to the data before the marker and turns
 // the marker plus the remainder of the stream into the terminal error.
 func (r *exceptionScanReader) captureException(i int) {
 	exc := append([]byte{}, r.pending[i:]...)
-	r.pending = r.pending[:i]
+	r.pending = r.pending[:r.blockStart(i)]
 
-	// r.src is the live response body: a read failure here means the
-	// exception block itself is truncated, which the caller must see rather
-	// than a silently degraded message.
+	// r.src is the live response body: a read failure before the closing
+	// marker means the exception block itself is truncated, which the caller
+	// must see rather than a silently degraded message. The server closes the
+	// connection after the closing marker, so a read error there is expected.
 	rest, readErr := io.ReadAll(io.LimitReader(r.src, exceptionScanLimit))
 	exc = append(exc, rest...)
 	r.err = parseExceptionFromBytes(exc)
-	if readErr != nil {
+	if readErr != nil && !bytes.HasSuffix(exc, []byte(r.tag+"\r\n"+exceptionMarker+"\r\n")) {
 		r.err = fmt.Errorf("%w (exception block truncated: %v)", r.err, readErr)
 	}
 	r.srcDone = true
