@@ -807,22 +807,19 @@ func (c *JSON) appendRowString(v any) error {
 // "null" when written through the String column. This catches the common
 // null-equivalent spellings that the underlying String column would
 // otherwise write as "" (invalid JSON on the wire).
+// Keep in sync with the NULL check of the Nullable column.
 func isNullishForJSON(v any) bool {
 	if v == nil {
 		return true
 	}
-	switch vv := v.(type) {
-	case sql.NullString:
-		return !vv.Valid
-	case *sql.NullString:
-		return vv == nil || !vv.Valid
-	}
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
+	// before driver.Valuer: Value() on a nil pointer can panic
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.IsNil() {
 		return true
 	}
-	if rv.Kind() == reflect.Pointer && rv.IsNil() {
-		return true
+	if valuer, ok := v.(driver.Valuer); ok {
+		val, err := valuer.Value()
+		// the error is returned when the value is appended
+		return err == nil && val == nil
 	}
 	return false
 }
