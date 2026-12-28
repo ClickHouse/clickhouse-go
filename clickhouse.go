@@ -159,11 +159,8 @@ func (ch *clickhouse) Contributors() []string {
 }
 
 func (ch *clickhouse) ServerVersion() (*driver.ServerVersion, error) {
-	var (
-		ctx, cancel = context.WithTimeout(context.Background(), ch.opt.DialTimeout)
-		conn, err   = ch.acquire(ctx)
-	)
-	defer cancel()
+	// acquire bounds the wait for a connection by DialTimeout
+	conn, err := ch.acquire(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -343,6 +340,10 @@ func (ch *clickhouse) acquire(ctx context.Context) (conn nativeTransport, err er
 		return nil, ErrConnectionClosed
 	}
 
+	// DialTimeout bounds the wait for a free connection slot. Dialing gets the
+	// caller's context instead: each address is bounded by DialTimeout on its
+	// own, so one that does not answer leaves time to try the next.
+	dialCtx := ctx
 	ctx, cancel := context.WithTimeoutCause(ctx, ch.opt.DialTimeout, ErrAcquireConnTimeout)
 	defer cancel()
 
@@ -383,7 +384,7 @@ func (ch *clickhouse) acquire(ctx context.Context) (conn nativeTransport, err er
 		}
 	}
 
-	if conn, err = ch.dial(ctx); err != nil {
+	if conn, err = ch.dial(dialCtx); err != nil {
 		select {
 		case <-ch.open:
 		default:
