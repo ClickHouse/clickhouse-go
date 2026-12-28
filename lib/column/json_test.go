@@ -687,6 +687,43 @@ func TestJSONAppendStringReturnsNullsMask(t *testing.T) {
 	}
 }
 
+// TestJSONAppendObjectReturnsNullsMask is the object-serialization twin of
+// TestJSONAppendStringReturnsNullsMask. Nullable(JSON).Append counts rows from
+// the mask, so a nil mask appends the rows to the JSON data but none to the
+// null map and the block has no rows.
+func TestJSONAppendObjectReturnsNullsMask(t *testing.T) {
+	type s struct {
+		Name string `json:"name"`
+	}
+	obj := map[string]any{"a": int64(13)}
+	st := s{Name: "Alice"}
+	cj := chcol.NewJSON()
+	cj.SetValueAtPath("a", int64(1))
+	var nilMap map[string]any
+
+	tests := []struct {
+		name      string
+		v         any
+		wantNulls []uint8
+	}{
+		{"[]map[string]any with nil map", []map[string]any{obj, nilMap}, []uint8{0, 1}},
+		{"[]struct", []s{st, st}, []uint8{0, 0}},
+		{"[]*struct with nil", []*s{&st, nil}, []uint8{0, 1}},
+		{"[]chcol.JSON", []chcol.JSON{*cj, *cj}, []uint8{0, 0}},
+		{"[]*chcol.JSON with nil", []*chcol.JSON{cj, nil}, []uint8{0, 1}},
+		{"[]any with nil", []any{obj, nil}, []uint8{0, 1}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			col := newTestJSONColumn(t)
+			nulls, err := col.Append(tt.v)
+			require.NoError(t, err)
+			require.Equal(t, tt.wantNulls, nulls)
+			require.Equal(t, len(tt.wantNulls), col.Rows())
+		})
+	}
+}
+
 // TestJSONAppendFallbackNoDoubleWrite locks in the no-double-write
 // invariant of Append's reflective fallback. Before the fix, the default
 // branch tried appendObject first; on a mixed []any like {"str", struct{}},
