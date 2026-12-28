@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -43,9 +44,6 @@ func TestStdConnFailoverRoundRobin(t *testing.T) {
 }
 
 func TestStdConnFailoverRandom(t *testing.T) {
-	t.Skip("Go 1.25 math/random changes")
-	//rand.Seed(85206178671753428)
-	//defer clickhouse_tests.ResetRandSeed()
 	testStdConnFailover(t, "random")
 }
 
@@ -139,17 +137,22 @@ func TestStdConnAuth(t *testing.T) {
 func TestStdHTTPEmptyResponse(t *testing.T) {
 	env, err := GetStdTestEnvironment()
 	require.NoError(t, err)
-	dsns := map[string]string{"Native": fmt.Sprintf("clickhouse://%s:%d?username=%s&password=%s", env.Host, env.Port, env.Username, env.Password),
-		"Http": fmt.Sprintf("http://%s:%d?username=%s&password=%s", env.Host, env.HttpPort, env.Username, env.Password)}
+	// The table goes into the database of this run, so that two runs on one server (two CI
+	// runs on one ClickHouse Cloud service) do not drop or create the table of the other run.
+	database := url.PathEscape(env.Database)
+	dsns := map[string]string{"Native": fmt.Sprintf("clickhouse://%s:%d/%s?username=%s&password=%s", env.Host, env.Port, database, env.Username, env.Password),
+		"Http": fmt.Sprintf("http://%s:%d/%s?username=%s&password=%s", env.Host, env.HttpPort, database, env.Username, env.Password)}
 	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	require.NoError(t, err)
 	if useSSL {
-		dsns = map[string]string{"Native": fmt.Sprintf("clickhouse://%s:%d?username=%s&password=%s&secure=true", env.Host, env.SslPort, env.Username, env.Password),
-			"Http": fmt.Sprintf("https://%s:%d?username=%s&password=%s&secure=true", env.Host, env.HttpsPort, env.Username, env.Password)}
+		dsns = map[string]string{"Native": fmt.Sprintf("clickhouse://%s:%d/%s?username=%s&password=%s&secure=true", env.Host, env.SslPort, database, env.Username, env.Password),
+			"Http": fmt.Sprintf("https://%s:%d/%s?username=%s&password=%s&secure=true", env.Host, env.HttpsPort, database, env.Username, env.Password)}
 	}
 	for name, dsn := range dsns {
 		t.Run(fmt.Sprintf("%s Protocol", name), func(t *testing.T) {
 			conn, err := GetConnectionFromDSN(dsn)
+			require.NoError(t, err)
+			requireCurrentDatabase(t, conn, env.Database)
 			defer func() {
 				conn.Exec("DROP TABLE empty_example")
 			}()
@@ -291,7 +294,7 @@ func TestHttpConnWithOptions(t *testing.T) {
 		}
 	}()
 	require.NoError(t, err)
-	conn := GetConnectionWithOptions(&clickhouse.Options{
+	conn, err := GetConnectionWithOptions(&clickhouse.Options{
 		Addr:     []string{fmt.Sprintf("%s:%d", env.Host, nginxEnv.HttpPort)},
 		Protocol: clickhouse.HTTP,
 		Auth: clickhouse.Auth{
@@ -308,6 +311,7 @@ func TestHttpConnWithOptions(t *testing.T) {
 		},
 		HttpUrlPath: "clickhouse",
 	})
+	require.NoError(t, err)
 	require.NoError(t, conn.Ping())
 	var one int
 	require.NoError(t, conn.QueryRow("SELECT 1").Scan(&one))

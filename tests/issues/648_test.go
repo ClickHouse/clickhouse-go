@@ -18,8 +18,8 @@ func TestIssue648(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 	)
-	conn.Exec(context.Background(), "DROP TABLE IF EXISTS issue_648")
 	require.NoError(t, err)
+	conn.Exec(context.Background(), "DROP TABLE IF EXISTS issue_648")
 	require.NoError(t, conn.Exec(
 		context.Background(),
 		`CREATE TABLE issue_648(

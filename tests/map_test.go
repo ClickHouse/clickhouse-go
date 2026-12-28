@@ -24,7 +24,7 @@ func TestMap(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -102,7 +102,7 @@ func TestMapParameterizedKey(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { conn.Close() })
 
-		if !CheckMinServerServerVersion(conn, 24, 5, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 5, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -142,7 +142,7 @@ func TestColumnarMap(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -250,7 +250,7 @@ func TestMapFlush(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -340,7 +340,7 @@ func TestOrderedMap(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -386,7 +386,7 @@ func TestInsertMapNil(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -430,7 +430,7 @@ func TestMapValuer(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -510,7 +510,7 @@ func TestSQLScannerMap(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 9, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 9, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

@@ -25,7 +25,7 @@ func TestStdNested(t *testing.T) {
 	}, tlsConfig, nil)
 	require.NoError(t, err)
 	conn.Exec("DROP TABLE std_nested_test")
-	if !CheckMinServerVersion(conn, 22, 1, 0) {
+	if !CheckMinServerVersion(t, conn, 22, 1, 0) {
 		t.Skip(fmt.Errorf("unsupported clickhouse version"))
 		return
 	}

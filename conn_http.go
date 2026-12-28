@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ClickHouse/ch-go/compress"
@@ -206,6 +207,10 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 	if err != nil {
 		return nil, err
 	}
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	rt = &redirectRejectingRoundTripper{base: rt}
 
 	conn := httpConnect{
 		id:          num,
@@ -214,7 +219,8 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 		logger:      logger,
 		opt:         opt,
 		client: &http.Client{
-			Transport: rt,
+			Transport:     rt,
+			CheckRedirect: rejectHTTPRedirect,
 		},
 		url:             u,
 		revision:        ClientTCPProtocolVersion, // Preflight uses hardcoded revision, may break older versions.
@@ -229,12 +235,60 @@ func dialHttp(ctx context.Context, addr string, num int, opt *Options) (*httpCon
 
 	handshake, err := conn.queryHello(ctx, func(nativeTransport, error) {})
 	if err != nil {
+		_ = conn.close()
 		return nil, fmt.Errorf("failed to query server hello: %w", err)
 	}
 	conn.handshake = handshake
 	conn.revision = conn.handshake.Revision
 
 	return &conn, nil
+}
+
+// redirectRejectingRoundTripper returns an error for redirect responses before
+// net/http parses Location; this deliberate deviation from the RoundTripper
+// contract is safe on this private client.
+type redirectRejectingRoundTripper struct {
+	base http.RoundTripper
+}
+
+func (rt *redirectRejectingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := rt.base.RoundTrip(req)
+	if err != nil {
+		return nil, err
+	}
+	if isHTTPRedirect(resp) {
+		if resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, &HTTPError{StatusCode: resp.StatusCode, Err: ErrHTTPRedirectNotAllowed}
+	}
+	return resp, nil
+}
+
+func (rt *redirectRejectingRoundTripper) CloseIdleConnections() {
+	if closer, ok := rt.base.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
+}
+
+func rejectHTTPRedirect(*http.Request, []*http.Request) error {
+	return http.ErrUseLastResponse
+}
+
+func isHTTPRedirect(resp *http.Response) bool {
+	if resp == nil || resp.Header.Get("Location") == "" {
+		return false
+	}
+	switch resp.StatusCode {
+	case http.StatusMovedPermanently,
+		http.StatusFound,
+		http.StatusSeeOther,
+		http.StatusTemporaryRedirect,
+		http.StatusPermanentRedirect:
+		return true
+	default:
+		return false
+	}
 }
 
 func createHTTPRoundTripper(opt *Options) (http.RoundTripper, error) {
@@ -279,13 +333,33 @@ type httpConnect struct {
 	encodeRevision  uint64
 	url             *url.URL
 	client          *http.Client
+	wroteBytes      atomic.Bool
 	buffer          *chproto.Buffer
 	compression     CompressionMethod
 	blockCompressor *compress.Writer
+	compressed      []byte // the spare buffer of compressBlocks
 	compressionPool Pool[HTTPReaderWriter]
 	blockBufferSize uint8
 	handshake       proto.ServerHandshake
 	waitEndOfQuery  bool // connection-level wait_end_of_query from Options.Settings
+	// compressionSettings reports whether requests can set network_compression_method and
+	// network_zstd_compression_level. It is false until the server hello query returns, and
+	// it stays false for a user with readonly = 1, because the server rejects a request
+	// that changes a setting for such a user.
+	compressionSettings bool
+}
+
+func (h *httpConnect) resetWriteState() {
+	h.wroteBytes.Store(false)
+}
+
+func (h *httpConnect) hasWrittenBytes() bool {
+	return h.wroteBytes.Load()
+}
+
+func isHTTPConnEstablishError(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect")
 }
 
 func (h *httpConnect) serverVersion() (*ServerVersion, error) {
@@ -313,6 +387,9 @@ func (h *httpConnect) setReleased(released bool) {
 }
 
 func (h *httpConnect) freeBuffer() {
+	h.buffer = new(chproto.Buffer)
+	h.blockCompressor.Data = nil
+	h.compressed = nil
 }
 
 func (h *httpConnect) healthCheck() error {
@@ -324,8 +401,15 @@ func (h *httpConnect) healthCheck() error {
 
 func (h *httpConnect) queryHello(ctx context.Context, release nativeTransportRelease) (proto.ServerHandshake, error) {
 	h.logger.Debug("querying server info via HTTP")
-	ctx = Context(ctx, ignoreExternalTables())
-	query := "SELECT displayName(), version(), revision(), timezone()"
+	// Settings, the query id, parameters, external tables and the user location
+	// belong to the caller's statement, not to this handshake. A caller's
+	// session_timezone would be stored as the connection timezone, and a setting
+	// that changes Native encoding would make this response undecodable. The JWT
+	// stays: this context is the dial context, and HTTPS reads it into
+	// Authorization. Cancellation and the dial deadline stay on ctx.
+	// Connection-level settings stay on the connection URL.
+	ctx = contextWithoutQueryOptions(ctx)
+	query := "SELECT displayName(), version(), revision(), serverTimezone(), toUInt8(getSetting('readonly'))"
 	rows, err := h.query(ctx, release, query)
 	if err != nil {
 		return proto.ServerHandshake{}, fmt.Errorf("failed to query server hello info: %w", err)
@@ -341,9 +425,16 @@ func (h *httpConnect) queryHello(ctx context.Context, release nativeTransportRel
 		versionStr  string
 		revision    uint32
 		tz          string
+		readOnly    uint8
 	)
-	if err := rows.Scan(&displayName, &versionStr, &revision, &tz); err != nil {
+	if err := rows.Scan(&displayName, &versionStr, &revision, &tz, &readOnly); err != nil {
 		return proto.ServerHandshake{}, err
+	}
+	// Only readonly = 1 stops a user from changing settings. With readonly = 2 the user can.
+	h.compressionSettings = readOnly != 1
+	if !h.compressionSettings && (h.compression == CompressionLZ4 || h.compression == CompressionZSTD) {
+		h.logger.Debug("user has readonly = 1: network_compression_method and network_zstd_compression_level are not sent, the server default codec is used",
+			slog.String("compression", h.compression.String()))
 	}
 
 	location, err := timezone.Load(tz)
@@ -408,8 +499,12 @@ func createCompressionPool(compression *Compression) (Pool[HTTPReaderWriter], er
 	return pool, nil
 }
 
-func applyHTTPNativeCompressionSettings(settings Settings, method CompressionMethod, level int, requestCompressed bool) {
-	if method != CompressionLZ4 && method != CompressionZSTD {
+// applyNativeCompressionSettings adds the request parameters for LZ4 and ZSTD compression of
+// native blocks. compress and decompress are HTTP parameters, so every user can send them.
+// The codec and the ZSTD level are settings. They are sent only when the user can change
+// settings and the caller did not set them in Options.Settings or for the query.
+func (h *httpConnect) applyNativeCompressionSettings(settings Settings, requestCompressed bool) {
+	if h.compression != CompressionLZ4 && h.compression != CompressionZSTD {
 		return
 	}
 
@@ -418,10 +513,32 @@ func applyHTTPNativeCompressionSettings(settings Settings, method CompressionMet
 		settings["decompress"] = "1"
 	}
 
-	if _, ok := settings["network_compression_method"]; !ok {
-		settings["network_compression_method"] = strings.ToUpper(method.String())
+	if !h.compressionSettings {
+		return
 	}
-	if method == CompressionZSTD && level > 0 {
+
+	var (
+		level        int
+		connSettings Settings
+	)
+	if h.opt != nil {
+		connSettings = h.opt.Settings
+		if h.opt.Compression != nil {
+			level = h.opt.Compression.Level
+		}
+	}
+	isSet := func(name string) bool {
+		if _, ok := settings[name]; ok {
+			return true
+		}
+		_, ok := connSettings[name]
+		return ok
+	}
+
+	if !isSet("network_compression_method") {
+		settings["network_compression_method"] = strings.ToUpper(h.compression.String())
+	}
+	if h.compression == CompressionZSTD && level > 0 && !isSet("network_zstd_compression_level") {
 		settings["network_zstd_compression_level"] = level
 	}
 }
@@ -434,11 +551,11 @@ func (h *httpConnect) writeData(block *proto.Block) error {
 	}
 	if h.compression == CompressionLZ4 || h.compression == CompressionZSTD {
 		// Performing compression. Supported and requires
-		data := h.buffer.Buf[start:]
-		if err := h.blockCompressor.Compress(data); err != nil {
+		buf, spare, err := compressBlocks(h.blockCompressor, h.buffer.Buf, start, h.compressed)
+		if err != nil {
 			return fmt.Errorf("compress: %w", err)
 		}
-		h.buffer.Buf = append(h.buffer.Buf[:start], h.blockCompressor.Data...)
+		h.buffer.Buf, h.compressed = buf, spare
 	}
 	return nil
 }
@@ -774,8 +891,16 @@ func (h *httpConnect) executeRequest(req *http.Request) (*http.Response, error) 
 	}
 	resp, err := h.client.Do(req)
 	if err != nil {
+		if !isHTTPConnEstablishError(err) {
+			h.wroteBytes.Store(true)
+		}
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) && errors.Is(httpErr, ErrHTTPRedirectNotAllowed) {
+			return nil, httpErr
+		}
 		return nil, err
 	}
+	h.wroteBytes.Store(true)
 
 	if resp.StatusCode != http.StatusOK {
 		defer discardAndClose(resp.Body)

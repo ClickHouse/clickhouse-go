@@ -182,7 +182,3 @@ func (col *Time64) Encode(buffer *proto.Buffer) {
 func (col *Time64) row(i int) time.Duration {
 	return col.col.Row(i).ToDurationWithPrecision(col.col.Precision)
 }
-
-func (col *Time64) parseTime(value string) (time.Duration, error) {
-	return parseDuration(value)
-}

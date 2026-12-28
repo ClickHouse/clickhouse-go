@@ -16,7 +16,11 @@ func UseContext() error {
 	if err != nil {
 		return err
 	}
-	if !clickhouse_tests.CheckMinServerVersion(conn, 22, 6, 1) {
+	ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 22, 6, 1)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 	// we can use context to pass settings to a specific API call
@@ -45,7 +49,7 @@ func UseContext() error {
 	ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	if err := conn.PingContext(ctx); err == nil {
-		return fmt.Errorf("expected deadline exceeeded")
+		return fmt.Errorf("expected deadline exceeded")
 	}
 
 	// set a query id to assist tracing queries in logs e.g. see system.query_log

@@ -37,7 +37,7 @@ func TestIssue1942_ByteAndDurationBinding(t *testing.T) {
 				require.NoError(t, conn.QueryRow(ctx, "SELECT CAST(? AS Nullable(String))", nilBytes).Scan(&gotNullable))
 				assert.Nil(t, gotNullable)
 
-				if clickhouse_tests.CheckMinServerServerVersion(conn, 22, 8, 0) {
+				if clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 8, 0) {
 					require.NoError(t, conn.QueryRow(ctx, "SELECT {p:String}", clickhouse.Named("p", binary)).Scan(&got))
 					assert.Equal(t, string(binary), got)
 
@@ -48,9 +48,9 @@ func TestIssue1942_ByteAndDurationBinding(t *testing.T) {
 					assert.Nil(t, gotNullable)
 				}
 
-				if clickhouse_tests.CheckMinServerServerVersion(conn, 25, 6, 0) {
+				if clickhouse_tests.CheckMinServerServerVersion(t, conn, 25, 6, 0) {
 					timeCtx := ctx
-					if !clickhouse_tests.CheckMinServerServerVersion(conn, 25, 12, 0) {
+					if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 25, 12, 0) {
 						timeCtx = clickhouse.Context(ctx, clickhouse.WithSettings(clickhouse.Settings{
 							"enable_time_time64_type": 1,
 						}))
@@ -82,7 +82,7 @@ func TestIssue1942_ByteAndDurationBinding(t *testing.T) {
 				require.NoError(t, conn.QueryRowContext(ctx, "SELECT CAST(? AS Nullable(String))", nilBytes).Scan(&gotNullable))
 				assert.Nil(t, gotNullable)
 
-				if clickhouse_std_tests.CheckMinServerVersion(conn, 22, 8, 0) {
+				if clickhouse_std_tests.CheckMinServerVersion(t, conn, 22, 8, 0) {
 					require.NoError(t, conn.QueryRowContext(ctx, "SELECT {p:String}", clickhouse.Named("p", binary)).Scan(&got))
 					assert.Equal(t, string(binary), got)
 
@@ -93,9 +93,9 @@ func TestIssue1942_ByteAndDurationBinding(t *testing.T) {
 					assert.Nil(t, gotNullable)
 				}
 
-				if clickhouse_std_tests.CheckMinServerVersion(conn, 25, 6, 0) {
+				if clickhouse_std_tests.CheckMinServerVersion(t, conn, 25, 6, 0) {
 					timeConn := conn
-					if !clickhouse_std_tests.CheckMinServerVersion(conn, 25, 12, 0) {
+					if !clickhouse_std_tests.CheckMinServerVersion(t, conn, 25, 12, 0) {
 						opts := url.Values{}
 						opts.Set("enable_time_time64_type", "1")
 						timeConn, err = clickhouse_std_tests.GetDSNConnection("issues", protocol, useSSL, opts)

@@ -127,7 +127,7 @@ func Test2067(t *testing.T) {
 					require.NoError(t, err)
 					t.Cleanup(func() { conn.Close() })
 
-					if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 8, 0) {
+					if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 8, 0) {
 						t.Skip("async insert profile events in `system.query_log` need ClickHouse 22.8+")
 					}
 
@@ -194,7 +194,7 @@ func Test2067Std(t *testing.T) {
 					require.NoError(t, err)
 					t.Cleanup(func() { admin.Close() })
 
-					if !clickhouse_tests.CheckMinServerServerVersion(admin, 22, 8, 0) {
+					if !clickhouse_tests.CheckMinServerServerVersion(t, admin, 22, 8, 0) {
 						t.Skip("async insert profile events in `system.query_log` need ClickHouse 22.8+")
 					}
 

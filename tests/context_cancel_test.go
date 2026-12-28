@@ -181,7 +181,7 @@ func SetupTestContextCancellationType1(t *testing.T, protocol clickhouse.Protoco
 		Method: clickhouse.CompressionLZ4,
 	})
 
-	assert.Nil(t, err)
+	require.NoError(t, err)
 	assert.NotNil(t, conn)
 
 	if err = conn.Ping(context.Background()); err != nil {
@@ -276,7 +276,7 @@ func ExecuteTestContextCancellation(t *testing.T, conn clickhouse.Conn, query st
 func TestContextCancellationNoConnectionSlotLeak(t *testing.T) {
 	TestProtocols(t, func(t *testing.T, protocol clickhouse.Protocol) {
 		env, err := GetNativeTestEnvironment()
-		assert.Nil(t, err)
+		require.NoError(t, err)
 
 		useSSL, err := strconv.ParseBool(GetEnv("CLICKHOUSE_USE_SSL", "false"))
 		require.NoError(t, err)

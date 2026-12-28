@@ -65,24 +65,6 @@ func (q *Queue[T]) Pull() (value T, ok bool) {
 	return value, true
 }
 
-// all returns an iterator over all elements in the queue in FIFO order.
-// The iterator yields (index, value) pairs where index is 0-based from the head.
-func (q *Queue[T]) all() iter.Seq2[int, T] {
-	return func(yield func(int, T) bool) {
-		if q.IsEmpty() {
-			return
-		}
-
-		current := q.head
-		for idx := 0; idx < q.len; idx++ {
-			if !yield(idx, q.data[current]) {
-				return
-			}
-			current = q.next(current)
-		}
-	}
-}
-
 // DeleteFunc removes elements from the queue based on a predicate function.
 // Returns an iterator over the removed elements.
 // Elements for which shouldRemove returns true are removed from the queue.

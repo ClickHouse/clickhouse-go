@@ -14,7 +14,11 @@ func QueryWithParameters() error {
 		return err
 	}
 
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 8, 0) {
+	ok, err := clickhouse_tests.ServerVersionAtLeast(conn, 22, 8, 0)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return nil
 	}
 

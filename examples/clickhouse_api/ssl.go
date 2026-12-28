@@ -3,6 +3,7 @@ package clickhouse_api
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"os"
 	"path"
@@ -27,7 +28,7 @@ func SSLVersion() error {
 	caCertPool := x509.NewCertPool()
 	successful := caCertPool.AppendCertsFromPEM(caCert)
 	if !successful {
-		return err
+		return errors.New("no CA certificate found in CAroot.crt")
 	}
 	t.RootCAs = caCertPool
 	conn, err := clickhouse.Open(&clickhouse.Options{

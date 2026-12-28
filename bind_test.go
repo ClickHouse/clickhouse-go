@@ -322,6 +322,13 @@ func TestBindMixedParamsFormatsQuotedContexts(t *testing.T) {
 			params:   []any{"value"},
 			expected: `SELECT "$1?", 'value'`,
 		},
+		{
+			// The ? sits inside a // line comment, so it must not count as a
+			// positional placeholder next to the numeric $1.
+			query:    "SELECT $1 // ?\n, $1",
+			params:   []any{42},
+			expected: "SELECT 42 // ?\n, 42",
+		},
 	}
 
 	for _, asset := range assets {
@@ -364,6 +371,26 @@ func TestBindPositionalComments(t *testing.T) {
 			query:    "SELECT ? -- \\?\n",
 			params:   []any{1},
 			expected: "SELECT 1 -- \\?\n",
+		},
+		{
+			// "//" also starts a single-line comment in ClickHouse; the ? inside
+			// it is not a placeholder, and the one after the newline still binds.
+			query:    "SELECT ? // comment ?\n, ?",
+			params:   []any{1, 2},
+			expected: "SELECT 1 // comment ?\n, 2",
+		},
+		{
+			// "//" inside a block comment is plain comment text, not a nested
+			// line comment.
+			query:    "SELECT ? /* // not a line comment */, ?",
+			params:   []any{1, 2},
+			expected: "SELECT 1 /* // not a line comment */, 2",
+		},
+		{
+			// A lone "/" is division, not the start of a comment.
+			query:    "SELECT 10/?",
+			params:   []any{5},
+			expected: "SELECT 10/5",
 		},
 	}
 
@@ -424,6 +451,13 @@ func TestBindNumericComments(t *testing.T) {
 			params:   []any{42},
 			expected: "SELECT 42 /* $2 */",
 		},
+		{
+			// "//" behaves like "--": $2 stays verbatim inside the comment, and
+			// the scanner resumes binding after the newline.
+			query:    "SELECT $1 // $2\n, $1",
+			params:   []any{42},
+			expected: "SELECT 42 // $2\n, 42",
+		},
 	}
 
 	for _, asset := range assets {
@@ -469,6 +503,11 @@ func TestBindNamedQuotedContexts(t *testing.T) {
 			params:   []any{Named("id", 7)},
 			expected: "SELECT 7 /* @ignored */",
 		},
+		{
+			query:    "SELECT @id // @ignored\n",
+			params:   []any{Named("id", 7)},
+			expected: "SELECT 7 // @ignored\n",
+		},
 	}
 
 	for _, asset := range assets {
@@ -483,6 +522,31 @@ func TestBindNamedUnbound(t *testing.T) {
 	// still error through the scanner-based binder.
 	_, err := bind(time.Local, "SELECT @a, @b", Named("a", 1))
 	require.Error(t, err)
+}
+
+func TestBindNamedDollar(t *testing.T) {
+	for _, name := range []string{"id$x", "$x", "id$", "a$$b", "id$1"} {
+		t.Run(name, func(t *testing.T) {
+			got, err := bind(time.UTC, "SELECT @"+name+", @id", Named("id", 7), Named(name, 42))
+			require.NoError(t, err)
+			require.Equal(t, "SELECT 42, 7", got)
+
+			_, err = bind(time.UTC, "SELECT @"+name, Named("id", 7))
+			require.ErrorContains(t, err, "@"+name)
+		})
+	}
+	t.Run("quoted_and_commented", func(t *testing.T) {
+		query := "SELECT '@id$x', \"@id$x\", `@id$x`, @id$x /* @id$x */ -- @id$x\n"
+		got, err := bind(time.UTC, query, Named("id$x", 42))
+		require.NoError(t, err)
+		require.Equal(t, "SELECT '@id$x', \"@id$x\", `@id$x`, 42 /* @id$x */ -- @id$x\n", got)
+	})
+	t.Run("date_named", func(t *testing.T) {
+		value := time.Date(2026, 1, 2, 3, 4, 5, 123000000, time.UTC)
+		got, err := bind(time.UTC, "SELECT @date$value", DateNamed("date$value", value, MilliSeconds))
+		require.NoError(t, err)
+		require.Equal(t, "SELECT toDateTime64('2026-01-02 03:04:05.123', 3)", got)
+	})
 }
 
 func TestFormatTime(t *testing.T) {

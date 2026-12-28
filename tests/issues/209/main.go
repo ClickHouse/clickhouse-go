@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
@@ -11,8 +12,8 @@ import (
 	clickhouse_tests "github.com/ClickHouse/clickhouse-go/v2/tests"
 )
 
-func getClickhouseClient() driver.Conn {
-	conn, _ := clickhouse_tests.GetConnectionWithOptions(&clickhouse.Options{
+func getClickhouseClient() (driver.Conn, error) {
+	return clickhouse_tests.GetConnectionWithOptions(&clickhouse.Options{
 		Addr: []string{"127.0.0.1:9000"},
 		Auth: clickhouse.Auth{
 			Database: "",
@@ -29,12 +30,13 @@ func getClickhouseClient() driver.Conn {
 		},
 		// Debug: true,
 	})
-
-	return conn
 }
 
 func main() {
-	conn := getClickhouseClient()
+	conn, err := getClickhouseClient()
+	if err != nil {
+		log.Fatal(err)
+	}
 	http.HandleFunc("/test", func(rw http.ResponseWriter, r *http.Request) {
 		var result []struct {
 			Test string `ch:"test"`

@@ -26,11 +26,6 @@ type Date struct {
 	location *time.Location
 }
 
-func (col *Date) parse(t Type, tz *time.Location) (_ *Date, err error) {
-	col.location = tz
-	return col, nil
-}
-
 func (col *Date) Reset() {
 	col.col.Reset()
 }
