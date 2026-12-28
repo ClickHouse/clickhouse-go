@@ -11,11 +11,10 @@ import (
 )
 
 type Nullable struct {
-	base     Interface
-	nulls    proto.ColUInt8
-	enable   bool
-	scanType reflect.Type
-	name     string
+	base   Interface
+	nulls  proto.ColUInt8
+	enable bool
+	name   string
 }
 
 func (col *Nullable) Reset() {
@@ -32,14 +31,6 @@ func (col *Nullable) parse(t Type, sc *ServerContext) (_ *Nullable, err error) {
 	if col.base, err = Type(t.params()).Column(col.name, sc); err != nil {
 		return nil, err
 	}
-	switch base := col.base.ScanType(); {
-	case base == nil:
-		col.scanType = reflect.TypeOf(nil)
-	case base.Kind() == reflect.Ptr:
-		col.scanType = base
-	default:
-		col.scanType = reflect.New(base).Type()
-	}
 	return col, nil
 }
 
@@ -52,7 +43,11 @@ func (col *Nullable) Type() Type {
 }
 
 func (col *Nullable) ScanType() reflect.Type {
-	return col.scanType
+	base := col.base.ScanType()
+	if base == nil || base.Kind() == reflect.Pointer {
+		return base
+	}
+	return reflect.PointerTo(base)
 }
 
 func (col *Nullable) Rows() int {

@@ -1,8 +1,10 @@
 package column
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/ClickHouse/ch-go/proto"
@@ -736,4 +738,18 @@ func TestJSONAppendRejectsNonSlice(t *testing.T) {
 				"Append is columnar — single values must be an error, not a silent 0-row success")
 		})
 	}
+}
+
+func TestNestedJSONScanTypeAfterReset(t *testing.T) {
+	col, err := (&Array{}).parse("Array(Array(Nullable(JSON)))", &ServerContext{})
+	require.NoError(t, err)
+	require.Equal(t, reflect.TypeFor[[][]*chcol.JSON](), col.ScanType())
+
+	var buf proto.Buffer
+	buf.PutUInt64(JSONStringSerializationVersion)
+	require.NoError(t, col.ReadStatePrefix(proto.NewReader(bytes.NewReader(buf.Buf))))
+	require.Equal(t, reflect.TypeFor[[][]*string](), col.ScanType())
+
+	col.Reset()
+	require.Equal(t, reflect.TypeFor[[][]*chcol.JSON](), col.ScanType())
 }

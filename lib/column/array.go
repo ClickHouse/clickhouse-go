@@ -27,6 +27,7 @@ type Array struct {
 
 func (col *Array) Reset() {
 	col.values.Reset()
+	col.updateScanType()
 	for i := range col.offsets {
 		col.offsets[i].values.Reset()
 	}
@@ -55,22 +56,29 @@ parse:
 		if col.values, err = Type(typeStr).Column(col.name, sc); err != nil {
 			return nil, err
 		}
-		offsetScanTypes := make([]reflect.Type, 0, col.depth)
-		col.offsets, col.scanType = make([]*offset, 0, col.depth), col.values.ScanType()
-		for i := 0; i < col.depth; i++ {
-			col.scanType = reflect.SliceOf(col.scanType)
-			offsetScanTypes = append(offsetScanTypes, col.scanType)
+		col.offsets = make([]*offset, col.depth)
+		for i := range col.offsets {
+			col.offsets[i] = &offset{}
 		}
-		for i := len(offsetScanTypes) - 1; i >= 0; i-- {
-			col.offsets = append(col.offsets, &offset{
-				scanType: offsetScanTypes[i],
-			})
-		}
+		col.updateScanType()
 		return col, nil
 	}
 	return nil, &UnsupportedColumnTypeError{
 		t: t,
 	}
+}
+
+// The element type can change when a JSON serialization prefix is read or reset.
+func (col *Array) updateScanType() {
+	base := col.values.ScanType()
+	if inner := col.offsets[col.depth-1].scanType; inner != nil && inner.Elem() == base {
+		return
+	}
+	for i := col.depth - 1; i >= 0; i-- {
+		base = reflect.SliceOf(base)
+		col.offsets[i].scanType = base
+	}
+	col.scanType = base
 }
 
 func (col *Array) Base() Interface {
@@ -240,6 +248,7 @@ func (col *Array) ReadStatePrefix(reader *proto.Reader) error {
 		if err := serialize.ReadStatePrefix(reader); err != nil {
 			return err
 		}
+		col.updateScanType()
 	}
 	return nil
 }

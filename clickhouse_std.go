@@ -410,7 +410,7 @@ func (r *stdRows) Columns() []string {
 }
 
 func (r *stdRows) ColumnTypeScanType(idx int) reflect.Type {
-	return r.rows.block.Columns[idx].ScanType()
+	return r.rows.columnScanType(idx)
 }
 
 var _ driver.RowsColumnTypeScanType = (*stdRows)(nil)

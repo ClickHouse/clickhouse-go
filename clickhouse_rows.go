@@ -56,7 +56,7 @@ next:
 }
 
 func (r *rows) Scan(dest ...any) error {
-	if r.block == nil || (r.row == 0 && r.row >= r.block.Rows()) { // call without next when result is empty
+	if r.block == nil || r.row == 0 {
 		return io.EOF
 	}
 	return scan(r.block, r.row, dest...)
