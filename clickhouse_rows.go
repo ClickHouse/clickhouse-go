@@ -2,6 +2,7 @@ package clickhouse
 
 import (
 	"database/sql"
+	"errors"
 	"io"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
@@ -168,29 +169,36 @@ func (r *row) Err() error {
 }
 
 func (r *row) ScanStruct(dest any) error {
-	if r.err != nil {
-		return r.err
-	}
-	values, err := r.rows.structMap.Map("ScanStruct", r.rows.columns, dest, true)
-	if err != nil {
-		return err
-	}
-	return r.Scan(values...)
+	return r.scan(func() error {
+		return r.rows.ScanStruct(dest)
+	})
 }
 
 func (r *row) Scan(dest ...any) error {
+	return r.scan(func() error {
+		return r.rows.Scan(dest...)
+	})
+}
+
+func (r *row) scan(fn func() error) (err error) {
 	if r.err != nil {
 		return r.err
 	}
 	if !r.rows.Next() {
-		r.rows.Close()
 		if err := r.rows.Err(); err != nil {
 			return err
 		}
 		return sql.ErrNoRows
 	}
-	if err := r.rows.Scan(dest...); err != nil {
-		return err
-	}
-	return r.rows.Close()
+	// Row has no Close method, so always close rows to drain the stream and release the connection.
+	defer func() {
+		if closeErr := r.rows.Close(); closeErr != nil {
+			if err == nil {
+				err = closeErr
+			} else {
+				err = errors.Join(err, closeErr)
+			}
+		}
+	}()
+	return fn()
 }
