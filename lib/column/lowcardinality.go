@@ -206,7 +206,37 @@ func (col *LowCardinality) Decode(reader *proto.Reader, rows int) error {
 		return err
 	}
 	col.rows = int(keysRows)
-	return col.keys().Decode(reader, col.rows)
+	if err := col.keys().Decode(reader, col.rows); err != nil {
+		return err
+	}
+	return col.checkKeys()
+}
+
+// checkKeys returns an error if a decoded key is not in the dictionary. Row and ScanRow use the
+// keys as dictionary indexes and do not check them.
+func (col *LowCardinality) checkKeys() error {
+	dictRows := uint64(col.index.Rows())
+	switch col.key {
+	case keyUInt8:
+		return checkKeyRange(col.keys8.col, dictRows)
+	case keyUInt16:
+		return checkKeyRange(col.keys16.col, dictRows)
+	case keyUInt32:
+		return checkKeyRange(col.keys32.col, dictRows)
+	}
+	return checkKeyRange(col.keys64.col, dictRows)
+}
+
+func checkKeyRange[K uint8 | uint16 | uint32 | uint64](keys []K, dictRows uint64) error {
+	for row, key := range keys {
+		if uint64(key) >= dictRows {
+			return &Error{
+				ColumnType: "LowCardinality",
+				Err:        fmt.Errorf("key %d in row %d is out of range for a dictionary of %d entries", key, row, dictRows),
+			}
+		}
+	}
+	return nil
 }
 
 func (col *LowCardinality) Encode(buffer *proto.Buffer) {
