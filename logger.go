@@ -2,7 +2,6 @@ package clickhouse
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 )
@@ -123,10 +122,4 @@ func prepareConnLogger(base *slog.Logger, connID int, remoteAddr, protocol strin
 		slog.String("remote_addr", remoteAddr),
 		slog.String("protocol", protocol),
 	)
-}
-
-// formatForDebugf is a helper that formats a message for the legacy debugf wrapper.
-// It's used by the debugf() methods to maintain compatibility with existing call sites.
-func formatForDebugf(format string, v ...any) string {
-	return fmt.Sprintf(format, v...)
 }

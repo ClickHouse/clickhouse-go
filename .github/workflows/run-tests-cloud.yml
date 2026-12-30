@@ -1,25 +1,59 @@
 name: Tests cloud
 
-# Least privilege: fork code runs in this job with the base repo token.
-# contents:read for checkout, pull-requests:write to remove the label.
-permissions:
-  contents: read
-  pull-requests: write
+# Each job sets the permissions that it needs.
+permissions: {}
 
 on:
   push:
     branches:
       - main
+  # Daily run on `main`, so that a failure is seen also on a day with no push.
+  # The run takes about 30 minutes. It ends before the 03:00 UTC run of clickhouse-java on the
+  # same Cloud service.
+  schedule:
+    - cron: "43 0 * * *"
   workflow_dispatch:
-  pull_request_target:
+  # On a pull request, the tests run when a maintainer adds the `tests:run-cloud` label.
+  # The `remove-label` job removes the label after the run, so that adding it again runs
+  # the tests again.
+  pull_request:
     branches:
       - main
     types: [labeled]
 
 jobs:
   test:
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request_target' && github.event.label.name == 'tests:run-cloud')
+    # On a pull request, run only for the `tests:run-cloud` label and only for a branch of
+    # this repository. Dependabot runs are skipped.
+    if: >-
+      github.triggering_actor != 'dependabot[bot]' && (
+        github.event_name == 'push' ||
+        github.event_name == 'schedule' ||
+        github.event_name == 'workflow_dispatch' ||
+        (github.event_name == 'pull_request' &&
+         github.event.label.name == 'tests:run-cloud' &&
+         github.event.pull_request.head.repo.full_name == github.repository)
+      )
+    # One Cloud job at a time across all runs of this workflow: all runs use the same ClickHouse
+    # Cloud service, and the tests of two runs at the same time can make each other fail. A job
+    # waits until the job before it has finished. With `queue: max`, all waiting jobs (up to 100)
+    # stay in the queue; with the default, a new job would cancel the job that waits.
+    # Every label on a pull request starts this workflow. A run for another label than
+    # `tests:run-cloud` gets a group of its own, so it does not wait behind a Cloud run. Keep the
+    # label name the same as in the `if` above.
+    concurrency:
+      group: >-
+        ${{ (github.event_name != 'pull_request' || github.event.label.name == 'tests:run-cloud')
+        && 'tests-cloud' || format('tests-cloud-skipped-{0}', github.run_id) }}
+      cancel-in-progress: false
+      queue: max
+    # A job takes about 20 minutes. The limit stops a stuck job, which would otherwise hold the
+    # group, and so all waiting Cloud jobs, for the default of 6 hours. Keep it above the go test
+    # timeout (CLICKHOUSE_TEST_TIMEOUT below), so that a hung test still prints its stack traces.
+    timeout-minutes: 45
     runs-on: ubuntu-26.04-arm
+    permissions:
+      contents: read
     defaults:
       run:
         shell: bash
@@ -38,14 +72,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          # head.sha is fixed at the time of the `labeled` event, so commits pushed
-          # after a maintainer adds the label do not run.
-          ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.head.sha || github.ref }}
-          # Fork code runs in a trusted context (secrets, base repo token). This is
-          # intentional: a maintainer must review the PR and add `tests:run-cloud`
-          # before this job runs. See https://gh.io/securely-using-pull_request_target
-          allow-unsafe-pr-checkout: true
-          # Do not leave GITHUB_TOKEN in .git/config, where fork code can read it.
           persist-credentials: false
 
       - name: Install Go ${{ matrix.go }}
@@ -63,21 +89,35 @@ jobs:
           TESTCONTAINERS_RYUK_DISABLED: "true"
           GOTOOLCHAIN: "local"
         run: |
-          CLICKHOUSE_DIAL_TIMEOUT=20 CLICKHOUSE_TEST_TIMEOUT=1200s CLICKHOUSE_QUORUM_INSERT=2 make test
+          CLICKHOUSE_DIAL_TIMEOUT=20 CLICKHOUSE_TEST_TIMEOUT=1800s CLICKHOUSE_QUORUM_INSERT=2 make test
 
+  remove-label:
+    # Lets a maintainer run the Cloud tests again by adding the label again.
+    needs: test
+    if: >-
+      always() &&
+      github.event_name == 'pull_request' &&
+      github.event.label.name == 'tests:run-cloud' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pull-requests: write
+    steps:
       - name: Remove tests:run-cloud label
-        if: always() && github.event_name == 'pull_request_target'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
         run: |
-          gh api repos/${{ github.repository }}/issues/${{ github.event.pull_request.number }}/labels/tests%3Arun-cloud -X DELETE || true
+          gh api "repos/$REPO/issues/$PR/labels/tests%3Arun-cloud" -X DELETE || true
 
   notify-slack:
     # Report the result of runs on `main` to Slack.
     # A failure posts a message. The first pass after a failure posts a recovery message.
     # A run on a pull request does not post: its author sees the result on the pull request.
     needs: test
-    if: always() && github.event_name != 'pull_request_target'
+    if: always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       # Read the results of the test jobs of earlier runs and attempts.

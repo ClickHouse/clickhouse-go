@@ -22,7 +22,7 @@ func TestSimpleBFloat16(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 24, 11, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 11, 0) {
 			t.Skip(fmt.Errorf("BFloat16 requires ClickHouse 24.11+"))
 			return
 		}
@@ -76,7 +76,7 @@ func TestCustomBFloat16(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 24, 11, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 11, 0) {
 			t.Skip(fmt.Errorf("BFloat16 requires ClickHouse 24.11+"))
 			return
 		}
@@ -106,7 +106,7 @@ func TestBFloat16Flush(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 24, 11, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 11, 0) {
 			t.Skip(fmt.Errorf("BFloat16 requires ClickHouse 24.11+"))
 			return
 		}
@@ -157,7 +157,7 @@ func TestBFloat16EdgeCases(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 24, 11, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 11, 0) {
 			t.Skip(fmt.Errorf("BFloat16 requires ClickHouse 24.11+"))
 			return
 		}
@@ -216,7 +216,7 @@ func TestBFloat16Precision(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 24, 11, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 11, 0) {
 			t.Skip(fmt.Errorf("BFloat16 requires ClickHouse 24.11+"))
 			return
 		}
@@ -259,7 +259,7 @@ func TestBFloat16Array(t *testing.T) {
 		conn, err := GetNativeConnection(t, protocol, nil, nil, nil)
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 24, 11, 0) {
+		if !CheckMinServerServerVersion(t, conn, 24, 11, 0) {
 			t.Skip(fmt.Errorf("BFloat16 requires ClickHouse 24.11+"))
 			return
 		}
@@ -297,7 +297,7 @@ func BenchmarkBFloat16(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	if !CheckMinServerServerVersion(conn, 24, 11, 0) {
+	if !CheckMinServerServerVersion(b, conn, 24, 11, 0) {
 		b.Skip("BFloat16 requires ClickHouse 24.11+")
 		return
 	}

@@ -25,7 +25,7 @@ func setupVariantTest(t *testing.T, protocol clickhouse.Protocol) driver.Conn {
 	})
 	require.NoError(t, err)
 
-	if !CheckMinServerServerVersion(conn, 24, 4, 0) {
+	if !CheckMinServerServerVersion(t, conn, 24, 4, 0) {
 		t.Skip("unsupported clickhouse version for Variant type")
 	}
 

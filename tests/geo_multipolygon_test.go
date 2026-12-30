@@ -24,7 +24,7 @@ func TestGeoMultiPolygon(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -132,7 +132,7 @@ func TestGeoMultiPolygonFlush(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}
@@ -215,7 +215,7 @@ func TestGeoMultiPolygonValuer(t *testing.T) {
 		})
 		ctx := context.Background()
 		require.NoError(t, err)
-		if !CheckMinServerServerVersion(conn, 21, 12, 0) {
+		if !CheckMinServerServerVersion(t, conn, 21, 12, 0) {
 			t.Skip(fmt.Errorf("unsupported clickhouse version"))
 			return
 		}

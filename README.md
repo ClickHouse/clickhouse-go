@@ -39,6 +39,7 @@ Both support TCP and HTTP transport. When in doubt, use the native interface.
 * [Server-side query parameters](https://clickhouse.com/docs/integrations/language-clients/go/clickhouse-api#server-side-query-parameters)
 * Structured logging via `log/slog` ([Logger option](#logging))
 * [Arbitrary input/output formats](#arbitrary-inputoutput-formats-experimental) — stream results or inserts as raw `CSV`, `JSONEachRow`, `Parquet`, ... (experimental, HTTP protocol only)
+* [Insert ch-go columns](#insert-ch-go-columns-experimental) — insert a pre-encoded `ch-go` `proto.Input` with no row conversion (experimental)
 * JWT authentication support
 * Wide type support: BFloat16, QBit, Dynamic, Variant, Time, Time64, LineString, MultiLineString, and more
 
@@ -138,6 +139,8 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 		Password: "",
 	},
 	TLS: &tls.Config{
+		// For local tests only: InsecureSkipVerify turns off the check of the
+		// server certificate. See TLS/SSL for a configuration with a CA.
 		InsecureSkipVerify: true,
 	},
 	Settings: clickhouse.Settings{
@@ -222,8 +225,8 @@ The following connection settings are available in both DSN strings and the `cli
 * **debug** - Enable debug output (boolean value)
 
 ### SSL/TLS Settings
-* **secure** - Establish secure connection (default: false)
-* **skip_verify** - Skip certificate verification (default: false)
+* **secure** - Establish secure connection (default: false). The default connection is plain text, with no encryption and no key exchange: set `secure=true` for a server that is not on your machine. See [TLS/SSL](#tlsssl).
+* **skip_verify** - Skip certificate verification (default: false). Needs `secure=true`. Without it, the client ignores `skip_verify` and connects in plain text. For local tests only.
 
 ### Client Information
 * **client_info_product** - Comma-separated list of product name and version pairs (e.g., `my_app/1.0,my_module/0.1`)
@@ -234,7 +237,7 @@ The following connection settings are available in both DSN strings and the `cli
 Example:
 
 ```sh
-clickhouse://username:password@host1:9000,host2:9000/database?dial_timeout=200ms&read_timeout=30s&max_execution_time=60
+clickhouse://username:password@host1:9440,host2:9440/database?secure=true&dial_timeout=200ms&read_timeout=30s&max_execution_time=60
 ```
 
 ### HTTP Support
@@ -244,7 +247,7 @@ The native format can be used over the HTTP protocol. This is useful in scenario
 This can be achieved by modifying the DSN to specify the HTTP protocol.
 
 ```sh
-http://host1:8123,host2:8123/database?dial_timeout=200ms&max_execution_time=60
+https://host1:8443,host2:8443/database?secure=true&dial_timeout=200ms&max_execution_time=60
 ```
 
 Alternatively, use `OpenDB` and specify the interface type.
@@ -268,13 +271,15 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 })
 ```
 
+This example connects in plain text to a server on the local machine. To use TLS, see [HTTPS](#https).
+
 #### Proxy support
 
 HTTP proxy can be set in the DSN string by specifying the `http_proxy` parameter.
 (make sure to URL encode the proxy address)
 
 ```sh
-http://host1:8123,host2:8123/database?dial_timeout=200ms&max_execution_time=60&http_proxy=http%3A%2F%2Fproxy%3A8080
+https://host1:8443,host2:8443/database?secure=true&dial_timeout=200ms&max_execution_time=60&http_proxy=http%3A%2F%2Fproxy%3A8080
 ```
 
 If you are using `clickhouse.OpenDB`, set the `HTTPProxyURL` field in the `clickhouse.Options`.
@@ -319,9 +324,61 @@ conn := clickhouse.OpenDB(&clickhouse.Options{
 	...
     })
 ```
-This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. If the ClickHouse server does not have a valid certificate (expired, wrong host name, not signed by a publicly recognized root Certificate Authority), InsecureSkipVerify can be set to `true`, but that is strongly discouraged.
+This minimal tls.Config is normally all that is necessary to connect to the secure native port (normally 9440) on a ClickHouse server. Without `secure=true` or a `TLS` config, the connection is plain text: the data and the password are not encrypted. On the native protocol, a custom `DialContext` replaces the TLS dial of the client: the client does not apply `TLS` to the connection that `DialContext` returns, so the dialer must open the TLS connection (for example with `tls.Dialer`). On HTTP, return a plain connection from `DialContext`: the client adds TLS.
+
+If the server certificate is signed by a private Certificate Authority (CA), add the CA certificate to `RootCAs`:
+
+```go
+caCert, err := os.ReadFile("CAroot.crt")
+if err != nil {
+	return err
+}
+caCertPool := x509.NewCertPool()
+if !caCertPool.AppendCertsFromPEM(caCert) {
+	return errors.New("no CA certificate found in CAroot.crt")
+}
+conn, err := clickhouse.Open(&clickhouse.Options{
+	Addr: []string{"clickhouse.example.com:9440"},
+	TLS: &tls.Config{
+		RootCAs: caCertPool,
+	},
+})
+```
+
+Set `InsecureSkipVerify: true` (or `skip_verify=true` in the DSN) only for local tests. It turns off the check of the server certificate: the client then accepts any certificate, also one from an attacker on the network path.
 
 If additional TLS parameters are necessary the application code should set the desired fields in the tls.Config struct. That can include specific cipher suites, forcing a particular TLS version (like 1.2 or 1.3), adding an internal CA certificate chain, adding a client certificate (and private key) if required by the ClickHouse server, and most of the other options that come with a more specialized security setup.
+
+### Post-quantum TLS
+
+With TLS on, the client offers the hybrid post-quantum key exchange `X25519MLKEM768` in TLS 1.3 by default: you do not need to set anything. The client requires Go 1.26 or newer. The Go `crypto/tls` package offers `X25519MLKEM768` by default from Go 1.24, and also `SecP256r1MLKEM768` and `SecP384r1MLKEM1024` from Go 1.26. ClickHouse supports `X25519MLKEM768` from version 25.11 (and 25.8.23 in the 25.8 LTS release). A proxy or load balancer that ends the TLS connection in front of the server negotiates the key exchange that it supports. See [Does ClickHouse use post-quantum cryptography?](https://clickhouse.com/docs/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+The client also offers the classical groups, for example `X25519`. Thus it also connects to a server that does not support a hybrid group: the server then selects a classical group.
+
+These settings turn off the hybrid key exchange:
+
+* `tls.Config.CurvePreferences`: a list that is not empty. The client then offers only the groups in the list. To keep the post-quantum key exchange, add `tls.X25519MLKEM768`. To also connect to a server without it, add the classical groups that the server supports, for example `tls.X25519`, `tls.CurveP256` and `tls.CurveP384`. A list with `tls.X25519` as its only classical group fails with `tls: handshake failure` against a server that supports only `P-256` or `P-384`. The order of the list does not matter: Go uses its own order.
+* `tls.Config.MaxVersion` lower than `tls.VersionTLS13`: the hybrid key exchange is available only in TLS 1.3.
+* The `GODEBUG` settings `tlsmlkem=0` and `tlssecpmlkem=0`. How they combine with `CurvePreferences` depends on the Go version, see the `crypto/tls` docs.
+
+For more information, see [`tls.Config.CurvePreferences`](https://pkg.go.dev/crypto/tls#Config.CurvePreferences).
+
+To refuse a server that does not support a hybrid key exchange, set:
+
+```go
+TLS: &tls.Config{
+	MinVersion: tls.VersionTLS13,
+	CurvePreferences: []tls.CurveID{
+		tls.X25519MLKEM768,
+		tls.SecP256r1MLKEM768,
+		tls.SecP384r1MLKEM1024,
+	},
+},
+```
+
+With this config, the connection to a server without a hybrid group fails with the error `tls: handshake failure`. `Open` does not connect: the error comes from the first `Ping` or query.
+
+A plain text connection (the default, ports 9000 and 8123) has no key exchange and no encryption.
 
 ### Server Certificate SAN (Go)
 
@@ -334,7 +391,7 @@ tls: failed to verify certificate: x509: certificate relies on legacy Common Nam
 Fix: regenerate the **server** certificate with SANs matching how you connect (DNS and/or IP). For example:
 
 ```bash
-openssl req -newkey rsa:2048 -nodes \
+openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-384 -nodes \
   -subj "/CN=clickhouse" \
   -addext "subjectAltName = DNS:clickhouse.local,IP:127.0.0.1" \
   -keyout clickhouse.key -out clickhouse.csr
@@ -349,23 +406,26 @@ If you must connect to an IP address but your certificate SAN only contains a DN
 
 To connect using HTTPS either:
 
-- Use `https` in your dsn string e.g.
+- Use `https` and `secure=true` in your dsn string e.g.
 
     ```sh
-    https://host1:8443,host2:8443/database?dial_timeout=200ms&max_execution_time=60
+    https://host1:8443,host2:8443/database?secure=true&dial_timeout=200ms&max_execution_time=60
     ```
+
+    An `https` DSN without `secure=true` returns the error `https without TLS`.
 
 - Use `Protocol: clickhouse.HTTP` with a `TLS` config e.g.
 
 ```go
 conn := clickhouse.OpenDB(&clickhouse.Options{
-	Addr: []string{"127.0.0.1:8443"},
+	Addr: []string{"clickhouse.example.com:8443"},
 	Auth: clickhouse.Auth{
 		Database: "default",
 		Username: "default",
-		Password: "",
+		Password: "<password>",
 	},
-	Protocol:  clickhouse.HTTP,
+	TLS:      &tls.Config{},
+	Protocol: clickhouse.HTTP,
 })
 ```
 
@@ -545,6 +605,31 @@ See [format.go](examples/clickhouse_api/format.go) for runnable examples and the
 - **Native API only**: `database/sql` has no representation for raw format streams; open a native connection for this workload.
 - Pass the format as the argument — a trailing `FORMAT` clause in the query is rejected, since the server would honour it over the requested format.
 - The payload is always the **raw, uncompressed** format bytes. Wire compression via `Options.Compression` is transparent (the driver compresses inserts and decompresses results itself) — do not pass pre-compressed data such as a `.parquet.gz` file, it would be compressed twice.
+
+## Insert ch-go columns (experimental)
+
+`InsertInput` sends columns that the caller has built with [ch-go](https://github.com/ClickHouse/ch-go) (`proto.Input`) as one block of an `INSERT`, with no row conversion in the driver. It works over the native and the HTTP protocol, with the same pool, settings and compression as `PrepareBatch`. It is not part of `driver.Conn`: the `Conn` from `clickhouse.Open` implements the separate `driver.InputInserter` interface, which you get with a type assertion:
+
+```go
+var ts proto.ColDateTime64
+var body proto.ColStr
+// ... append rows to ts and body ...
+input := proto.Input{{Name: "ts", Data: &ts}, {Name: "body", Data: &body}}
+
+ins, ok := conn.(driver.InputInserter)
+if !ok {
+	// conn is a wrapper or a mock: use PrepareBatch, or forward InsertInput.
+}
+err := ins.InsertInput(ctx, "INSERT INTO db.logs "+input.Columns(), input)
+```
+
+See the `driver.InputInserter` godoc for the full contract. Key points:
+
+- **Experimental**: the API may change or be removed in a future minor release.
+- **Type assertion**: a `driver.Conn` that wraps or mocks the real connection does not implement `driver.InputInserter` unless it forwards `InsertInput`; when the assertion fails, fall back to `PrepareBatch` or add a forwarding method to the wrapper.
+- **Native API only**: `database/sql` has no equivalent.
+- The `INSERT` statement must list the columns of the input, in the same order; `input.Columns()` makes that list.
+- All columns must have the same number of rows. The driver does not keep the input after the call, so you can `Reset` and reuse the columns.
 
 ## Query Parameters
 

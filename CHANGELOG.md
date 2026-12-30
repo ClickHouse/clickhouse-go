@@ -1,3 +1,32 @@
+# v2.53.0, 2026-12-18 <!-- Release notes generated using configuration in .github/release.yml at main -->
+
+## Highlights
+
+* **HTTP redirects are rejected** ([#2370](https://github.com/ClickHouse/clickhouse-go/pull/2370)): Behavior change, with no Go API change. The HTTP transport no longer follows redirects, in the ClickHouse API and in `database/sql`. A `301`, `302`, `303`, `307` or `308` response with a `Location` header now fails with `clickhouse.ErrHTTPRedirectNotAllowed`, wrapped in an `*HTTPError`. If your deployment is behind a proxy that redirects HTTP requests, configure the final endpoint directly. In `Options`, set `Addr`, `TLS` and `HttpUrlPath`. In a DSN, use `http_path` for the HTTP path and add `secure=true` for `https://`.
+* **`database/sql` no longer retries a query that may have reached the server** ([#2136](https://github.com/ClickHouse/clickhouse-go/pull/2136)): `ExecContext`, `QueryContext` and `PrepareContext` now return `driver.ErrBadConn` only when no byte of the request left the client. Before, a broken connection after the send made `database/sql` run the statement again, so one `INSERT ... SELECT` could store its rows twice. Behavior change: a connection that drops after the write, for example at a load balancer, now returns an error and is not retried. `Commit` also returns the real error instead of `ErrBadConn`.
+* **HTTP batch inserts return errors they lost before** ([#2305](https://github.com/ClickHouse/clickhouse-go/pull/2305)): When the server sends HTTP 200 and then reports the failure in `X-ClickHouse-Exception-Code`, `Batch.Send` and `InsertFormat` over HTTP now return the `*Exception`. `Batch.Send` over HTTP also encodes the block before it starts the request, so an encode error is returned and no request is sent.
+* **Experimental `driver.InputInserter`** ([#2306](https://github.com/ClickHouse/clickhouse-go/pull/2306)): Callers that already have ch-go columns can send them as one INSERT block with `InsertInput(ctx, query, input)`, with no row conversion. It works over Native and HTTP with the same pool, settings and compression as `PrepareBatch`. `driver.Conn` does not change. Get the interface with a type assertion. See "Insert ch-go columns (experimental)" in the README.
+* **Bind fixes for quotes and comments** ([#2363](https://github.com/ClickHouse/clickhouse-go/pull/2363), [#2024](https://github.com/ClickHouse/clickhouse-go/pull/2024)): Placeholders inside Unicode-quoted literals `‘…’` and identifiers `“…”` (ClickHouse 24.5+) and inside `//` line comments are no longer substituted. This removes false `have no arg` errors and values written into comment text.
+
+## What's Changed
+### Enhancements 🎉
+* feat: add the experimental `driver.InputInserter` to insert ch-go columns by @SpencerTorres in https://github.com/ClickHouse/clickhouse-go/pull/2306
+### Fixes 🐛
+* fix(std): do not retry a query that may already have reached the server by @alex09x in https://github.com/ClickHouse/clickhouse-go/pull/2136
+* fix(http): return insert errors that the HTTP batch insert lost by @SpencerTorres in https://github.com/ClickHouse/clickhouse-go/pull/2305
+* fix(bind): ignore placeholders in Unicode-quoted literals and identifiers by @joe-clickhouse in https://github.com/ClickHouse/clickhouse-go/pull/2363
+* fix: treat // as a single-line comment when binding query parameters by @RealPratham21 in https://github.com/ClickHouse/clickhouse-go/pull/2024
+* fix(http): reject HTTP redirects by @joe-clickhouse in https://github.com/ClickHouse/clickhouse-go/pull/2370
+### Other Changes 🛠
+* docs: post-quantum TLS and secure connections in examples by @polyglotAI-bot in https://github.com/ClickHouse/clickhouse-go/pull/2330
+
+## New Contributors
+* @alex09x made their first contribution in https://github.com/ClickHouse/clickhouse-go/pull/2136
+* @RealPratham21 made their first contribution in https://github.com/ClickHouse/clickhouse-go/pull/2024
+
+**Full Changelog**: https://github.com/ClickHouse/clickhouse-go/compare/v2.52.0...v2.53.0
+
+
 # v2.52.0, 2026-12-01 <!-- Release notes generated using configuration in .github/release.yml at main -->
 
 ## Highlights

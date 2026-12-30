@@ -26,6 +26,6 @@ func GetNativeConnectionWithOptions(settings clickhouse.Settings, tlsConfig *tls
 	return clickhouse_tests.GetConnectionTCP(TestSet, settings, tlsConfig, compression)
 }
 
-func CheckMinServerVersion(conn driver.Conn, major, minor, patch uint64) bool {
-	return clickhouse_tests.CheckMinServerServerVersion(conn, major, minor, patch)
+func CheckMinServerVersion(conn driver.Conn, major, minor, patch uint64) (bool, error) {
+	return clickhouse_tests.ServerVersionAtLeast(conn, major, minor, patch)
 }

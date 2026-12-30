@@ -172,9 +172,8 @@ func (c *connect) processImpl(ctx context.Context, on *onProcess) error {
 
 // A decoded server exception terminates the response cleanly. Other read errors
 // can leave unread response bytes, so retire the connection before returning the
-// error to database/sql. Only firstBlock and process call this, on the goroutine
-// that also calls cancel(), after the reader goroutine has returned: close() and
-// cancel() must not run at the same time.
+// error to database/sql. When a goroutine reads the response, the caller waits
+// for the read to finish before closing the connection.
 func (c *connect) closeOnQueryError(err error) {
 	var exception *Exception
 	if err == nil || errors.As(err, &exception) {

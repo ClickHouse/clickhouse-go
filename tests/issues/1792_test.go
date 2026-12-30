@@ -69,7 +69,7 @@ func Test1792(t *testing.T) {
 		require.NoError(t, err)
 		t.Cleanup(func() { conn.Close() })
 
-		if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 8, 0) {
+		if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 8, 0) {
 			t.Skipf("server-side query parameters require ClickHouse 22.8+")
 		}
 
@@ -94,7 +94,7 @@ func Test1792HTTP(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { conn.Close() })
 
-	if !clickhouse_tests.CheckMinServerServerVersion(conn, 22, 8, 0) {
+	if !clickhouse_tests.CheckMinServerServerVersion(t, conn, 22, 8, 0) {
 		t.Skipf("server-side query parameters require ClickHouse 22.8+")
 	}
 
@@ -119,7 +119,7 @@ func stdRoundTrip(t *testing.T, protocol clickhouse.Protocol) {
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
 
-	if !clickhouse_std_tests.CheckMinServerVersion(db, 22, 8, 0) {
+	if !clickhouse_std_tests.CheckMinServerVersion(t, db, 22, 8, 0) {
 		t.Skipf("server-side query parameters require ClickHouse 22.8+")
 	}
 

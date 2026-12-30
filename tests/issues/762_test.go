@@ -18,6 +18,7 @@ func Test762(t *testing.T) {
 			Method: clickhouse.CompressionLZ4,
 		})
 	)
+	require.NoError(t, err)
 	rows, err := conn.Query(context.Background(), "SELECT (NULL, NULL)")
 	require.NoError(t, err)
 	for rows.Next() {
@@ -36,6 +37,7 @@ func Test762Std(t *testing.T) {
 	useSSL, err := strconv.ParseBool(clickhouse_tests.GetEnv("CLICKHOUSE_USE_SSL", "false"))
 	require.NoError(t, err)
 	conn, err := clickhouse_std_tests.GetDSNConnection("issues", clickhouse.Native, useSSL, nil)
+	require.NoError(t, err)
 	rows, err := conn.Query("SELECT tuple(NULL)")
 	require.NoError(t, err)
 	for rows.Next() {

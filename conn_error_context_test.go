@@ -128,6 +128,7 @@ func TestPingErrorContext(t *testing.T) {
 	assert.Contains(t, err.Error(), "conn_id=1", "should contain connection ID")
 	assert.Contains(t, err.Error(), "age=", "should contain connection age")
 	assert.True(t, errors.Is(err, io.EOF), "should wrap io.EOF")
+	assert.True(t, mockConn.closed)
 }
 
 // TestReadDataErrorContext tests that read data errors include connection and compression info
@@ -268,9 +269,6 @@ func TestErrorContextDistinguishesOperations(t *testing.T) {
 
 // TestIsConnBrokenErrorDetectsEOF tests that isConnBrokenError still detects EOF errors
 func TestIsConnBrokenErrorDetectsEOF(t *testing.T) {
-	mockConn := &mockNetConn{readErr: io.EOF}
-	conn := createMockConnect(mockConn)
-
 	// Test various wrapped EOF errors
 	testCases := []struct {
 		name     string
@@ -299,6 +297,7 @@ func TestIsConnBrokenErrorDetectsEOF(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
+			conn := createMockConnect(&mockNetConn{readErr: io.EOF})
 			err := tc.getError(conn)
 			require.Error(t, err)
 
