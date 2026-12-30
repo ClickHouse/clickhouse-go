@@ -192,7 +192,8 @@ func (c *connect) handle(ctx context.Context, packet byte, on *onProcess) error 
 			return err
 		}
 		if on.data != nil {
-			if block.Rows() != 0 {
+			// extremes (min and max of each column) are not rows of the result
+			if block.Rows() != 0 && packet != proto.ServerExtremes {
 				on.data(block)
 			}
 			// time spent blocked on a slow consumer must not count against ReadTimeout,

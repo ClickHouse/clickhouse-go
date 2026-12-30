@@ -124,3 +124,91 @@ func TestQueryDeadlineRetiresConnectionWithoutRace(t *testing.T) {
 		})
 	}
 }
+
+func TestProcessDoesNotStreamExtremesAsRows(t *testing.T) {
+	dataPacket := func(packet byte, values ...uint64) []byte {
+		block := proto.NewBlock()
+		require.NoError(t, block.AddColumn("n", "UInt64"))
+		for _, v := range values {
+			require.NoError(t, block.Append(v))
+		}
+		buf := new(chproto.Buffer)
+		buf.PutByte(packet)
+		buf.PutString("")
+		require.NoError(t, block.Encode(buf, proto.DBMS_TCP_PROTOCOL_VERSION))
+		return buf.Buf
+	}
+	endOfStream := []byte{proto.ServerEndOfStream}
+
+	for _, tc := range []struct {
+		name    string
+		packets [][]byte
+		rows    [][]uint64
+		packet  []byte
+	}{
+		{
+			name:    "data only",
+			packets: [][]byte{dataPacket(proto.ServerData, 1, 2, 3), endOfStream},
+			rows:    [][]uint64{{1, 2, 3}},
+			packet:  []byte{proto.ServerData},
+		},
+		{
+			name:    "data and extremes",
+			packets: [][]byte{dataPacket(proto.ServerData, 1, 2, 3), dataPacket(proto.ServerExtremes, 1, 3), endOfStream},
+			rows:    [][]uint64{{1, 2, 3}},
+			packet:  []byte{proto.ServerData},
+		},
+		{
+			name:    "several data blocks and extremes",
+			packets: [][]byte{dataPacket(proto.ServerData, 1, 2), dataPacket(proto.ServerData, 3), dataPacket(proto.ServerExtremes, 1, 3), endOfStream},
+			rows:    [][]uint64{{1, 2}, {3}},
+			packet:  []byte{proto.ServerData, proto.ServerData},
+		},
+		{
+			name:    "data, totals and extremes",
+			packets: [][]byte{dataPacket(proto.ServerData, 1, 2, 3), dataPacket(proto.ServerTotals, 6), dataPacket(proto.ServerExtremes, 1, 3), endOfStream},
+			rows:    [][]uint64{{1, 2, 3}, {6}},
+			packet:  []byte{proto.ServerData, proto.ServerTotals},
+		},
+		{
+			name:    "extremes block without rows",
+			packets: [][]byte{dataPacket(proto.ServerData, 1, 2, 3), dataPacket(proto.ServerExtremes), endOfStream},
+			rows:    [][]uint64{{1, 2, 3}},
+			packet:  []byte{proto.ServerData},
+		},
+		{
+			name:    "extremes only",
+			packets: [][]byte{dataPacket(proto.ServerExtremes, 1, 3), endOfStream},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			t.Cleanup(func() {
+				require.NoError(t, client.Close())
+				require.NoError(t, server.Close())
+			})
+			c := &connect{
+				conn:        client,
+				reader:      chproto.NewReader(bytes.NewReader(bytes.Join(tc.packets, nil))),
+				revision:    proto.DBMS_TCP_PROTOCOL_VERSION,
+				logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
+				readTimeout: time.Second,
+			}
+			var (
+				rows    [][]uint64
+				packets []byte
+			)
+			err := c.process(context.Background(), &onProcess{data: func(b *proto.Block) {
+				var values []uint64
+				for i := range b.Rows() {
+					values = append(values, b.Columns[0].Row(i, false).(uint64))
+				}
+				rows = append(rows, values)
+				packets = append(packets, b.Packet)
+			}})
+			require.NoError(t, err)
+			require.Equal(t, tc.rows, rows)
+			require.Equal(t, tc.packet, packets)
+		})
+	}
+}

@@ -10097,25 +10097,24 @@
 # 03913_runtime_filter_nullable_tuple  # [lc-nullable-in-named-tuple]
 
 #-----------------------------------------------------------------------------
-# [extremes-as-rows] client: With extremes = 1, native Rows gives the extremes block as data rows
-#   Over native, the two extremes rows come after the data rows, and Rows
-#   cannot tell them apart.
+# [extremes-not-exposed] client: With extremes = 1, there is no API to read the extremes
+#   Rows gives only the data rows. The client reads the extremes block of the
+#   native protocol and drops it, so the shim cannot print the two rows.
 #   Reproduction:
-#     SELECT number FROM numbers(3) SETTINGS extremes = 1  -- Next() is true
-#     5 times
-#   Issue: not filed yet
+#     SELECT number FROM numbers(3) SETTINGS extremes = 1  -- no min and max
+#   Issue: https://github.com/ClickHouse/clickhouse-go/issues/2429
 #   Tests: 11
-# 00254_tuple_extremes  # [extremes-as-rows]
-# 00402_nan_and_extremes  # [extremes-as-rows]
-# 02012_low_cardinality_uuid_with_extremes  # [extremes-as-rows]
-# 02013_lc_nullable_and_infinity  # [extremes-as-rows]
-# 03324_aggregating_merge_tree_final_extremes  # [extremes-as-rows]
-# 03524_nullable_extremes  # [extremes-as-rows]
-# 04004_const_column_get_extremes  # [extremes-as-rows]
-# 04234_aggregation_in_order_limit_pushdown  # [extremes-as-rows]
-# 04558_ie_join_sparse_and_extremes  # [extremes-as-rows]
-# 04713_materialized_cte_extremes_union  # [extremes-as-rows]
-# 04815_materialized_cte_explain_analyze_aux_ports  # [extremes-as-rows]
+# 00254_tuple_extremes  # [extremes-not-exposed]
+# 00402_nan_and_extremes  # [extremes-not-exposed]
+# 02012_low_cardinality_uuid_with_extremes  # [extremes-not-exposed]
+# 02013_lc_nullable_and_infinity  # [extremes-not-exposed]
+# 03324_aggregating_merge_tree_final_extremes  # [extremes-not-exposed]
+# 03524_nullable_extremes  # [extremes-not-exposed]
+# 04004_const_column_get_extremes  # [extremes-not-exposed]
+# 04234_aggregation_in_order_limit_pushdown  # [extremes-not-exposed]
+# 04558_ie_join_sparse_and_extremes  # [extremes-not-exposed]
+# 04713_materialized_cte_extremes_union  # [extremes-not-exposed]
+# 04815_materialized_cte_explain_analyze_aux_ports  # [extremes-not-exposed]
 
 #-----------------------------------------------------------------------------
 # [scan-tuple-in-tuple] client: A tuple in a tuple cannot be scanned into the []any of ScanType()
