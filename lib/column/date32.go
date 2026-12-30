@@ -233,7 +233,7 @@ func (col *Date32) row(i int) time.Time {
 	if col.location != nil && col.location != time.UTC {
 		// proto.Date is normalized as time.Time with UTC timezone.
 		// We make sure Date return from ClickHouse matches server timezone or user defined location.
-		t = getTimeWithDifferentLocation(t, col.location)
+		t = getDateInLocation(t, col.location)
 	}
 	return t
 }
