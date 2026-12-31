@@ -133,7 +133,9 @@ These are **not** environment causes. Find the bug:
   of the pool race. Read the warnings of the passed-on-retry tests in the
   nightly runs: a test that is there often has a cause of its own, or hits
   the race often enough to belong in its group. Do not use the retry when you
-  grow or check the allowlist.
+  grow or check the allowlist. Before each retry, the script drops the
+  databases that the failed tests left (see the README), so a failed test
+  does not fail the tests that read all databases.
 - When a test in the allowlist starts to fail intermittently, find the cause
   first (rule 1). Intermittent native failures of tests that use `SET` can
   come from the pool race of `[native-pool-race-new-connection]`: the session

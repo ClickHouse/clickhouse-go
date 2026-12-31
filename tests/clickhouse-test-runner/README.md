@@ -272,8 +272,10 @@ before you add it again.
   fails a test that reads the tables of all databases, such as
   `02024_merge_regexp_assert`, on every attempt. The script drops no other
   database, because a server can be shared. It drops nothing after the last
-  attempt. The logic is in [`scripts/retry.sh`](scripts/retry.sh), and
-  `retry_test.go` tests it with fake runners.
+  attempt, and nothing when you pass `--database`, `--no-drop` or
+  `--no-drop-if-fail` to the runner. The logic is in
+  [`scripts/retry.sh`](scripts/retry.sh), and `retry_test.go` tests it with
+  fake runners.
 - The server version and the upstream tests are pinned together in
   [`clickhouse-version`](clickhouse-version). A new ClickHouse release
   changes nothing in CI, so a pull request never fails because of a release

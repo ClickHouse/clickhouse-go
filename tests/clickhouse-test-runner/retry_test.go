@@ -31,12 +31,18 @@ func runRetries(t *testing.T, calls map[int]string) (int, string, int) {
 	return r.code, r.out, r.calls
 }
 
+// defaultDrop, as the drop body of runRetriesWith, keeps the real
+// drop_command of retry.sh. The fake curl then answers it, and writes each
+// request to the events as "curl <SQL>".
+const defaultDrop = "default drop command"
+
 // runRetriesWith is runRetries with a fake drop command, in place of the
 // command that drops the databases over HTTP. dropBody is its bash body
 // (its arguments are the names of the databases); empty means success.
+// runnerArgs are the arguments of the runner (default: -j 4).
 // In the body of a fake runner, `db <name>` prints the `Database: <name>`
 // line that the runner prints after a failed test.
-func runRetriesWith(t *testing.T, calls map[int]string, dropBody string) retryRun {
+func runRetriesWith(t *testing.T, calls map[int]string, dropBody string, runnerArgs ...string) retryRun {
 	t.Helper()
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "calls")
@@ -58,18 +64,44 @@ func runRetriesWith(t *testing.T, calls map[int]string, dropBody string) retryRu
 	fakeDrop := filepath.Join(dir, "fake-drop.sh")
 	drop := "#!/usr/bin/env bash\necho \"drop $*\" >> " + events + "\n" + dropBody + "\n"
 	require.NoError(t, os.WriteFile(fakeDrop, []byte(drop), 0o755))
+	if dropBody == defaultDrop {
+		fakeDrop = ""
+	}
+	// A fake curl, so that the real drop command never reaches a server. For
+	// the listing of the databases of <db>, it answers <db>_1.
+	bin := filepath.Join(dir, "bin")
+	require.NoError(t, os.Mkdir(bin, 0o755))
+	fakeCurl := `#!/usr/bin/env bash
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --data-binary) data="$2"; shift 2 ;;
+    --max-time) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+echo "curl ${url} ${data}" >> ` + events + `
+if [[ "${data}" =~ startsWith\(name,\ \'([a-z0-9_]+)_\'\) ]]; then echo "${BASH_REMATCH[1]}_1"; fi
+`
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeCurl), 0o755))
+	if len(runnerArgs) == 0 {
+		runnerArgs = []string{"-j", "4"}
+	}
 
 	scripts, err := filepath.Abs("scripts")
 	require.NoError(t, err)
-	cmd := exec.Command("bash", "-c", `set -euo pipefail
+	cmd := exec.Command("bash", append([]string{"-c", `set -euo pipefail
 source "$1/selectors.sh"
 source "$1/retry.sh"
 runner=("$2")
-drop_command=("$3")
+if [[ -n "$3" ]]; then drop_command=("$3"); fi
+server_url=http://server:8123/
 tests=(a b c)
 status=0
-run_with_retries 2 -j 4 || status=$?
-exit "${status}"`, "bash", scripts, fake, fakeDrop)
+shift 3
+run_with_retries 2 "$@" || status=$?
+exit "${status}"`, "bash", scripts, fake, fakeDrop}, runnerArgs...)...)
+	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"))
 	out, err := cmd.CombinedOutput()
 	code := 0
 	var exitErr *exec.ExitError
@@ -238,18 +270,17 @@ func TestRetryIncompleteRunDropsNothing(t *testing.T) {
 
 // runDrop runs drop_leftover_databases for the databases with a fake curl
 // that answers the listing of the databases with listing, and fails each
-// request when failCurl is true. It returns the exit code, the output and the
-// requests that curl got (the URL and the SQL, one request each).
-func runDrop(t *testing.T, listing string, failCurl bool, databases ...string) (int, string, []string) {
+// request whose SQL has failOn (when it is not empty). It returns the exit
+// code, the output and the requests that curl got (the URL and the SQL, one
+// request each, also a failed one).
+func runDrop(t *testing.T, listing, failOn string, databases ...string) (int, string, []string) {
 	t.Helper()
 	dir := t.TempDir()
 	requests := filepath.Join(dir, "requests")
 	listFile := filepath.Join(dir, "listing")
 	require.NoError(t, os.WriteFile(listFile, []byte(listing), 0o644))
-	fail := "false"
-	if failCurl {
-		fail = "true"
-	}
+	failFile := filepath.Join(dir, "fail-on")
+	require.NoError(t, os.WriteFile(failFile, []byte(failOn), 0o644))
 	fakeCurl := `#!/usr/bin/env bash
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -260,7 +291,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 echo "${url} ${data}" >> ` + requests + `
-if ` + fail + `; then exit 22; fi
+fail_on="$(cat ` + failFile + `)"
+if [[ -n "${fail_on}" && "${data}" == *"${fail_on}"* ]]; then exit 22; fi
 case "${data}" in
   SELECT*) cat ` + listFile + ` ;;
 esac
@@ -298,7 +330,7 @@ exit "${status}"`, "bash", scripts}, databases...)...)
 // TestDropLeftoverDatabases: it drops the main database and the databases
 // that start with its name and `_`, each one once, and no other database.
 func TestDropLeftoverDatabases(t *testing.T) {
-	code, out, reqs := runDrop(t, "test_a1b2\ntest_a1b2_1\ntest_a1b2_2\n", false, "test_a1b2")
+	code, out, reqs := runDrop(t, "test_a1b2\ntest_a1b2_1\ntest_a1b2_2\n", "", "test_a1b2")
 	assert.Equal(t, 0, code, out)
 	assert.Equal(t, []string{
 		"http://server:8123/ SELECT name FROM system.databases WHERE name = 'test_a1b2' OR startsWith(name, 'test_a1b2_') ORDER BY name",
@@ -312,7 +344,7 @@ func TestDropLeftoverDatabases(t *testing.T) {
 // TestDropLeftoverDatabasesNothingLeft: a database that is gone already (the
 // normal case of the main database) needs no drop and no message.
 func TestDropLeftoverDatabasesNothingLeft(t *testing.T) {
-	code, out, reqs := runDrop(t, "", false, "test_a1b2")
+	code, out, reqs := runDrop(t, "", "", "test_a1b2")
 	assert.Equal(t, 0, code, out)
 	assert.Len(t, reqs, 1)
 	assert.NotContains(t, out, "Dropped")
@@ -320,7 +352,7 @@ func TestDropLeftoverDatabasesNothingLeft(t *testing.T) {
 
 // TestDropLeftoverDatabasesOfEveryName: it lists and drops for each name.
 func TestDropLeftoverDatabasesOfEveryName(t *testing.T) {
-	code, out, reqs := runDrop(t, "test_x1_1\n", false, "test_x1", "test_y2")
+	code, out, reqs := runDrop(t, "test_x1_1\n", "", "test_x1", "test_y2")
 	assert.Equal(t, 0, code, out)
 	require.Len(t, reqs, 4)
 	assert.Contains(t, reqs[0], "'test_x1'")
@@ -330,7 +362,7 @@ func TestDropLeftoverDatabasesOfEveryName(t *testing.T) {
 // TestDropLeftoverDatabasesSkipsOddNames: a name with other characters than
 // letters, digits and `_` is not put into a statement.
 func TestDropLeftoverDatabasesSkipsOddNames(t *testing.T) {
-	code, out, reqs := runDrop(t, "test_a1b2_1\ntest_a1b2_`x\n", false, "test_a1b2")
+	code, out, reqs := runDrop(t, "test_a1b2_1\ntest_a1b2_`x\n", "", "test_a1b2")
 	assert.Equal(t, 1, code, out)
 	assert.Len(t, reqs, 2)
 	assert.Contains(t, out, "not dropping the database 'test_a1b2_`x'")
@@ -339,6 +371,66 @@ func TestDropLeftoverDatabasesSkipsOddNames(t *testing.T) {
 // TestDropLeftoverDatabasesServerError: a failed request is an error of the
 // function, not a stop of the script.
 func TestDropLeftoverDatabasesServerError(t *testing.T) {
-	code, out, _ := runDrop(t, "", true, "test_a1b2")
+	code, out, reqs := runDrop(t, "", "SELECT", "test_a1b2")
 	assert.Equal(t, 1, code, out)
+	assert.Len(t, reqs, 1)
+	assert.Contains(t, out, "could not list the databases of 'test_a1b2'")
+}
+
+// TestDropLeftoverDatabasesFailedListingGoesOn: when the listing of one
+// database fails, the next database is still dropped.
+func TestDropLeftoverDatabasesFailedListingGoesOn(t *testing.T) {
+	code, out, reqs := runDrop(t, "test_y2_1\n", "name = 'test_x1'", "test_x1", "test_y2")
+	assert.Equal(t, 1, code, out)
+	require.Len(t, reqs, 3)
+	assert.Contains(t, reqs[1], "'test_y2'")
+	assert.Contains(t, reqs[2], "DROP DATABASE IF EXISTS `test_y2_1` SYNC")
+	assert.Contains(t, out, "Dropped the databases that the failed tests left: test_y2_1")
+}
+
+// TestDropLeftoverDatabasesFailedDropGoesOn: when one drop fails, the others
+// are still dropped, and the message names only the databases that were
+// dropped.
+func TestDropLeftoverDatabasesFailedDropGoesOn(t *testing.T) {
+	code, out, reqs := runDrop(t, "test_a1b2_1\ntest_a1b2_2\n", "`test_a1b2_1`", "test_a1b2")
+	assert.Equal(t, 1, code, out)
+	require.Len(t, reqs, 3)
+	assert.Contains(t, reqs[2], "`test_a1b2_2`")
+	assert.Contains(t, out, "could not drop the database 'test_a1b2_1'")
+	assert.Contains(t, out, "Dropped the databases that the failed tests left: test_a1b2_2\n")
+}
+
+// TestRetryDefaultDropCommandUsesTheServer: with no fake, run_with_retries
+// lists and drops the databases over HTTP at server_url, before the retry.
+func TestRetryDefaultDropCommandUsesTheServer(t *testing.T) {
+	r := runRetriesWith(t, map[int]string{
+		1: "ok a; fail b; db test_b1c2; ok c; exit 1",
+		2: "ok b; exit 0",
+	}, defaultDrop)
+	assert.Equal(t, 0, r.code, r.out)
+	assert.Equal(t, []string{
+		"run 1",
+		"curl http://server:8123/ SELECT name FROM system.databases WHERE name = 'test_b1c2' OR startsWith(name, 'test_b1c2_') ORDER BY name",
+		"curl http://server:8123/ DROP DATABASE IF EXISTS `test_b1c2_1` SYNC",
+		"run 2",
+	}, r.events)
+}
+
+// TestRetryDropsNothingWhenTheRunnerKeepsDatabases: with --database, the
+// databases are the user's, and with --no-drop and --no-drop-if-fail the user
+// wants to look at them.
+func TestRetryDropsNothingWhenTheRunnerKeepsDatabases(t *testing.T) {
+	for _, arg := range []string{"--database=test_mine", "--no-drop", "--no-drop-if-fail"} {
+		r := runRetriesWith(t, map[int]string{
+			1: "ok a; fail b; db test_mine; ok c; exit 1",
+			2: "ok b; exit 0",
+		}, "", "-j", "4", arg)
+		assert.Equal(t, 0, r.code, arg+"\n"+r.out)
+		assert.Equal(t, []string{"run 1", "run 2"}, r.events, arg)
+	}
+	r := runRetriesWith(t, map[int]string{
+		1: "ok a; fail b; db test_mine; ok c; exit 1",
+		2: "ok b; exit 0",
+	}, "", "--database", "test_mine")
+	assert.Equal(t, []string{"run 1", "run 2"}, r.events, "--database test_mine")
 }
