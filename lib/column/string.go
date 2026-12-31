@@ -100,7 +100,7 @@ func (col *String) AppendRow(v any) error {
 			col.col.Append("")
 		}
 	case *sql.NullString:
-		switch v.Valid {
+		switch v != nil && v.Valid {
 		case true:
 			col.col.Append(v.String)
 		default:
@@ -109,11 +109,19 @@ func (col *String) AppendRow(v any) error {
 	case json.RawMessage:
 		col.col.AppendBytes(v)
 	case *json.RawMessage:
-		col.col.AppendBytes(*v)
+		if v != nil {
+			col.col.AppendBytes(*v)
+		} else {
+			col.col.Append("")
+		}
 	case []byte:
 		col.col.AppendBytes(v)
 	case *[]byte:
-		col.col.AppendBytes(*v)
+		if v != nil {
+			col.col.AppendBytes(*v)
+		} else {
+			col.col.Append("")
+		}
 	case nil:
 		col.col.Append("")
 	default:
@@ -180,6 +188,11 @@ func (col *String) Append(v any) (nulls []uint8, err error) {
 	case []*json.RawMessage:
 		nulls = make([]uint8, len(v))
 		for i := range v {
+			if v[i] == nil {
+				col.col.Append("")
+				nulls[i] = 1
+				continue
+			}
 			col.col.Append(string(*v[i]))
 		}
 	case []byte:

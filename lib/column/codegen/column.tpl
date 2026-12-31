@@ -397,7 +397,7 @@ func (col *{{ .ChType }}) AppendRow(v any) error {
             col.col.Append(0)
         }
     case *sql.Null{{ .ChType }}:
-        switch v.Valid {
+        switch v != nil && v.Valid {
         case true:
             col.col.Append(v.{{ .ChType }})
         default:
@@ -408,7 +408,11 @@ func (col *{{ .ChType }}) AppendRow(v any) error {
     case time.Duration:
         col.col.Append(int64(v))
     case *time.Duration:
-        col.col.Append(int64(*v))
+        if v != nil {
+            col.col.Append(int64(*v))
+        } else {
+            col.col.Append(0)
+        }
 	{{- end }}
 	{{- if eq .ChType "Int8" }}
     case bool:
