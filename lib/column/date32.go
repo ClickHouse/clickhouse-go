@@ -75,14 +75,14 @@ func (col *Date32) Append(v any) (nulls []uint8, err error) {
 	switch v := v.(type) {
 	case []time.Time:
 		for _, t := range v {
-			col.col.Append(t)
+			col.appendTime(t)
 		}
 	case []*time.Time:
 		nulls = make([]uint8, len(v))
 		for i, v := range v {
 			switch {
 			case v != nil:
-				col.col.Append(*v)
+				col.appendTime(*v)
 			default:
 				nulls[i] = 1
 				col.col.Append(time.Time{})
@@ -149,25 +149,25 @@ func (col *Date32) Append(v any) (nulls []uint8, err error) {
 func (col *Date32) AppendRow(v any) error {
 	switch v := v.(type) {
 	case time.Time:
-		col.col.Append(v)
+		col.appendTime(v)
 	case *time.Time:
 		switch {
 		case v != nil:
-			col.col.Append(*v)
+			col.appendTime(*v)
 		default:
 			col.col.Append(time.Time{})
 		}
 	case sql.NullTime:
 		switch v.Valid {
 		case true:
-			col.col.Append(v.Time)
+			col.appendTime(v.Time)
 		default:
 			col.col.Append(time.Time{})
 		}
 	case *sql.NullTime:
 		switch v.Valid {
 		case true:
-			col.col.Append(v.Time)
+			col.appendTime(v.Time)
 		default:
 			col.col.Append(time.Time{})
 		}
@@ -215,8 +215,18 @@ func (col *Date32) AppendRow(v any) error {
 	return nil
 }
 
+// appendTime appends the calendar date of t as midnight UTC. ch-go v0.76.0 moves other times before 1970 to the next day
+// (ClickHouse/ch-go#1245), such as the start of a day that has no midnight.
+func (col *Date32) appendTime(t time.Time) {
+	if !t.IsZero() {
+		year, month, day := t.Date()
+		t = time.Date(year, month, day, 0, 0, 0, 0, time.UTC)
+	}
+	col.col.Append(t)
+}
+
 func (col *Date32) parseDate(value string) (datetime time.Time, err error) {
-	return parseDate(value, minDate32, maxDate32, col.location)
+	return parseDate(value, minDate32, maxDate32)
 }
 
 func (col *Date32) Decode(reader *proto.Reader, rows int) error {
@@ -233,7 +243,7 @@ func (col *Date32) row(i int) time.Time {
 	if col.location != nil && col.location != time.UTC {
 		// proto.Date is normalized as time.Time with UTC timezone.
 		// We make sure Date return from ClickHouse matches server timezone or user defined location.
-		t = getTimeWithDifferentLocation(t, col.location)
+		t = getDateInLocation(t, col.location)
 	}
 	return t
 }

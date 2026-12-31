@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestGetTimeWithDifferentLocation(t *testing.T) {
@@ -43,6 +44,34 @@ func TestGetTimeWithDifferentLocation(t *testing.T) {
 		in, _ := time.Parse(defaultDateTime64FormatWithZone, tt.in)
 		got := getTimeWithDifferentLocation(in, tt.loc)
 		assert.Equal(t, tt.want, got.Format(defaultDateTime64FormatWithZone))
+	}
+}
+
+func TestGetDateInLocation(t *testing.T) {
+	tests := []struct {
+		zone string
+		date string
+		want string
+	}{
+		{zone: "UTC", date: "2026-09-06", want: "2026-09-06T00:00:00Z"},
+		{zone: "America/Santiago", date: "2026-09-05", want: "2026-09-05T00:00:00-04:00"},
+		// the clocks go from 00:00 to 01:00, west and east of UTC
+		{zone: "America/Santiago", date: "2026-09-06", want: "2026-09-06T01:00:00-03:00"},
+		{zone: "Asia/Beirut", date: "2026-03-29", want: "2026-03-29T01:00:00+03:00"},
+		// the clocks go from 01:00 back to 00:00
+		{zone: "America/Havana", date: "2026-11-01", want: "2026-11-01T00:00:00-04:00"},
+		// the zone skips the whole day, so its start is the start of the next one
+		{zone: "Pacific/Apia", date: "2011-12-30", want: "2011-12-31T00:00:00+14:00"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.zone+" "+tt.date, func(t *testing.T) {
+			loc, err := time.LoadLocation(tt.zone)
+			require.NoError(t, err)
+			date, err := time.Parse(time.DateOnly, tt.date)
+			require.NoError(t, err)
+
+			assert.Equal(t, tt.want, getDateInLocation(date, loc).Format(time.RFC3339))
+		})
 	}
 }
 
