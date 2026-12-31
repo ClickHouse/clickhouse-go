@@ -10,8 +10,10 @@ import (
 )
 
 // exceptionCodeHeader carries the server exception code on non-200 HTTP
-// responses. It is unavailable for exceptions that occur mid-stream on a 200
-// response, because headers have already been sent by then.
+// responses, and also on 200 responses when send_progress_in_http_headers=1
+// caused the server to send the status line before the query failed. It is
+// unavailable for exceptions that occur after the response headers have been
+// flushed.
 const exceptionCodeHeader = "X-ClickHouse-Exception-Code"
 
 // exceptionNameHeader would carry the symbolic error name (e.g.
@@ -94,17 +96,14 @@ var exceptionCodeNameRe = regexp.MustCompile(`\(([A-Z][A-Z0-9_]+)\)`)
 // an exceptionNameHeader value.
 var exceptionCodeNameValueRe = regexp.MustCompile(`^[A-Z][A-Z0-9_]+$`)
 
-// newHTTPError builds the error for a non-200 HTTP response, best-effort
-// parsing the body as a ClickHouse exception. It never fails: when the body
-// does not look like a server exception, it falls back to a plain error
-// preserving the raw body text.
-func newHTTPError(statusCode int, headers http.Header, body []byte) *HTTPError {
-	// A failed streaming response (e.g. with buffered or compressed output)
-	// can carry partial result data before the exception — framed in an
-	// "__exception__" block, or appended as bare text. Extract the exception
-	// text so Message is not raw block bytes. In the bare case the anchor is
-	// the code the header vouches for; the exception sits at the end of the
-	// body, hence the last occurrence.
+// parseHTTPExceptionResponse extracts a typed *Exception from an HTTP error
+// response's headers and body. A failed streaming response (e.g. with buffered
+// or compressed output) can carry partial result data before the exception —
+// framed in an "__exception__" block, or appended as bare text. Extract the
+// exception text so Message is not raw block bytes. In the bare case the
+// anchor is the code the header vouches for; the exception sits at the end of
+// the body, hence the last occurrence.
+func parseHTTPExceptionResponse(headers http.Header, body []byte) *Exception {
 	text := string(body)
 	if msg, ok := exceptionTextFromBlock(text); ok {
 		text = msg
@@ -113,7 +112,15 @@ func newHTTPError(statusCode int, headers http.Header, body []byte) *HTTPError {
 			text = text[idx:]
 		}
 	}
-	if ex := parseHTTPException(text, headers.Get(exceptionCodeHeader), headers.Get(exceptionNameHeader)); ex != nil {
+	return parseHTTPException(text, headers.Get(exceptionCodeHeader), headers.Get(exceptionNameHeader))
+}
+
+// newHTTPError builds the error for a non-200 HTTP response, best-effort
+// parsing the body as a ClickHouse exception. It never fails: when the body
+// does not look like a server exception, it falls back to a plain error
+// preserving the raw body text.
+func newHTTPError(statusCode int, headers http.Header, body []byte) *HTTPError {
+	if ex := parseHTTPExceptionResponse(headers, body); ex != nil {
 		return &HTTPError{StatusCode: statusCode, Err: ex}
 	}
 	return &HTTPError{StatusCode: statusCode, Err: fmt.Errorf("response body: %q", string(body))}
@@ -236,13 +243,11 @@ func parseHTTPException(text, headerCode, headerName string) *Exception {
 }
 
 // insertResponseError drains a 200 insert response and surfaces a server
-// exception that was flushed after the status line. An insert normally
-// answers 200 with an empty body, but when the failure happens after the
-// headers went out (send_progress_in_http_headers enabled, or the insert
-// outlived the response buffer) the failure signal is an in-band
-// "__exception__" block, or the exception code header with a plain exception
-// body, on an otherwise successful-looking response. Result data cannot
-// appear in an insert response, so these signals are trustworthy here.
+// exception that arrived in-band as an "__exception__" block after the
+// response headers were flushed. Header-reported exceptions on 200 responses
+// (with send_progress_in_http_headers enabled) are already handled by
+// executeRequest. Result data cannot appear in an insert response, so the
+// in-band marker is trustworthy here.
 func (h *httpConnect) insertResponseError(res *http.Response) error {
 	body, err := h.readRawResponse(res)
 	discardAndClose(res.Body)
@@ -251,15 +256,6 @@ func (h *httpConnect) insertResponseError(res *http.Response) error {
 	}
 	if isFramedException(body) {
 		return parseExceptionFromBytes(body)
-	}
-	// With send_progress_in_http_headers=1 the headers are still open while the
-	// insert runs, so a failure can arrive as the exception code header and a
-	// plain exception body, without an "__exception__" frame.
-	if code := res.Header.Get(exceptionCodeHeader); code != "" {
-		if ex := parseHTTPException(string(body), code, res.Header.Get(exceptionNameHeader)); ex != nil {
-			return ex
-		}
-		return fmt.Errorf("insert failed with exception code %s: %q", code, body)
 	}
 	return nil
 }
