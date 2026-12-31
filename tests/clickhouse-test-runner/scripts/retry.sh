@@ -61,13 +61,17 @@ drop_leftover_databases() {
 
 # drop_allowed <runner arguments>... returns 1 when an argument makes the
 # runner use or keep the databases: --database <name> (a database of the
-# user, which can have the name test_...), --no-drop, --no-drop-if-fail.
+# user, which can have the name test_...), --no-drop, --no-drop-if-fail. The
+# argument parser of the runner also accepts a prefix of a long option (for
+# example --datab), so this function does too.
 drop_allowed() {
-  local arg
+  local arg opt
   for arg in "$@"; do
-    case "${arg}" in
-      --database|--database=*|--no-drop|--no-drop-if-fail) return 1 ;;
-    esac
+    opt="${arg%%=*}"
+    [[ "${opt}" == --* ]] || continue
+    if [[ "--database" == "${opt}"* || "--no-drop-if-fail" == "${opt}"* ]]; then
+      return 1
+    fi
   done
   return 0
 }

@@ -13,12 +13,33 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// fakeCurlPrologue is the start of a fake curl. It reads the URL and the SQL
+// (--data-binary), and refuses a call without -fsS (a failed request would
+// then exit 0) or --max-time (a hung server would hang the job).
+const fakeCurlPrologue = `#!/usr/bin/env bash
+flags=""
+timeout=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --data-binary) data="$2"; shift 2 ;;
+    --max-time) timeout="$2"; shift 2 ;;
+    -fsS) flags="$1"; shift ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+if [[ "${flags}" != "-fsS" || -z "${timeout}" ]]; then
+  echo "fake curl: needs -fsS and --max-time" >&2
+  exit 99
+fi
+`
+
 // retryRun is the result of runRetriesWith.
 type retryRun struct {
 	code   int
 	out    string
 	calls  int      // number of runner calls
-	events []string // "run <n>" for each runner call, "drop <names>" for each call of the drop command
+	events []string // "run <n>" for each runner call, "drop <names>" for each call of the drop command, "curl <url> <SQL>" for each request of the default drop command
 }
 
 // runRetries runs run_with_retries of scripts/retry.sh with a fake runner,
@@ -71,16 +92,7 @@ func runRetriesWith(t *testing.T, calls map[int]string, dropBody string, runnerA
 	// the listing of the databases of <db>, it answers <db>_1.
 	bin := filepath.Join(dir, "bin")
 	require.NoError(t, os.Mkdir(bin, 0o755))
-	fakeCurl := `#!/usr/bin/env bash
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --data-binary) data="$2"; shift 2 ;;
-    --max-time) shift 2 ;;
-    -*) shift ;;
-    *) url="$1"; shift ;;
-  esac
-done
-echo "curl ${url} ${data}" >> ` + events + `
+	fakeCurl := fakeCurlPrologue + `echo "curl ${url} ${data}" >> ` + events + `
 if [[ "${data}" =~ startsWith\(name,\ \'([a-z0-9_]+)_\'\) ]]; then echo "${BASH_REMATCH[1]}_1"; fi
 `
 	require.NoError(t, os.WriteFile(filepath.Join(bin, "curl"), []byte(fakeCurl), 0o755))
@@ -281,16 +293,7 @@ func runDrop(t *testing.T, listing, failOn string, databases ...string) (int, st
 	require.NoError(t, os.WriteFile(listFile, []byte(listing), 0o644))
 	failFile := filepath.Join(dir, "fail-on")
 	require.NoError(t, os.WriteFile(failFile, []byte(failOn), 0o644))
-	fakeCurl := `#!/usr/bin/env bash
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --data-binary) data="$2"; shift 2 ;;
-    --max-time) shift 2 ;;
-    -*) shift ;;
-    *) url="$1"; shift ;;
-  esac
-done
-echo "${url} ${data}" >> ` + requests + `
+	fakeCurl := fakeCurlPrologue + `echo "${url} ${data}" >> ` + requests + `
 fail_on="$(cat ` + failFile + `)"
 if [[ -n "${fail_on}" && "${data}" == *"${fail_on}"* ]]; then exit 22; fi
 case "${data}" in
@@ -420,7 +423,8 @@ func TestRetryDefaultDropCommandUsesTheServer(t *testing.T) {
 // databases are the user's, and with --no-drop and --no-drop-if-fail the user
 // wants to look at them.
 func TestRetryDropsNothingWhenTheRunnerKeepsDatabases(t *testing.T) {
-	for _, arg := range []string{"--database=test_mine", "--no-drop", "--no-drop-if-fail"} {
+	// The argument parser of the runner also takes a prefix of a long option.
+	for _, arg := range []string{"--database=test_mine", "--databas=test_mine", "--da=test_mine", "--no-drop", "--no-drop-if-fail", "--no-drop-i", "--no-drop-if"} {
 		r := runRetriesWith(t, map[int]string{
 			1: "ok a; fail b; db test_mine; ok c; exit 1",
 			2: "ok b; exit 0",
@@ -433,4 +437,26 @@ func TestRetryDropsNothingWhenTheRunnerKeepsDatabases(t *testing.T) {
 		2: "ok b; exit 0",
 	}, "", "--database", "test_mine")
 	assert.Equal(t, []string{"run 1", "run 2"}, r.events, "--database test_mine")
+	r = runRetriesWith(t, map[int]string{
+		1: "ok a; fail b; db test_mine; ok c; exit 1",
+		2: "ok b; exit 0",
+	}, "", "--datab", "test_mine")
+	assert.Equal(t, []string{"run 1", "run 2"}, r.events, "--datab test_mine")
+}
+
+// TestRetryDropsWithOtherRunnerArguments: an argument that is not about the
+// databases does not stop the drop, also when it starts like one.
+func TestRetryDropsWithOtherRunnerArguments(t *testing.T) {
+	for _, args := range [][]string{
+		{"--no-random-settings", "-j", "4"},
+		{"--no-stateful"},
+		{"--dont_retry_failures", "--hide-db-name"},
+		{"-d"},
+	} {
+		r := runRetriesWith(t, map[int]string{
+			1: "ok a; fail b; db test_b1c2; ok c; exit 1",
+			2: "ok b; exit 0",
+		}, "", args...)
+		assert.Equal(t, []string{"run 1", "drop test_b1c2", "run 2"}, r.events, strings.Join(args, " "))
+	}
 }
