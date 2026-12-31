@@ -262,9 +262,18 @@ before you add it again.
   passes only on a retry shows in the warning. A retry replaces only a run
   that completed: every test has a result line, and the runner exited with 0
   or 1. A run that the runner did not complete (for example, it was killed)
-  fails at once, because its tests without a result never ran. The logic is
-  in [`scripts/retry.sh`](scripts/retry.sh), and `retry_test.go` tests it
-  with fake runners.
+  fails at once, because its tests without a result never ran. Before each
+  retry, the script drops the databases that the failed tests left on the
+  server: the `Database: test_<random>` of each failed test, and every
+  database whose name starts with `test_<random>_`. `tests/clickhouse-test`
+  drops only the main database of a failed test, and a retry uses new names.
+  Without the drop, a table that a failed test left, for example
+  `<db>_1.t (a UInt64)` of `05227_lazy_load_tables_mutations_visibility`,
+  fails a test that reads the tables of all databases, such as
+  `02024_merge_regexp_assert`, on every attempt. The script drops no other
+  database, because a server can be shared. It drops nothing after the last
+  attempt. The logic is in [`scripts/retry.sh`](scripts/retry.sh), and
+  `retry_test.go` tests it with fake runners.
 - The server version and the upstream tests are pinned together in
   [`clickhouse-version`](clickhouse-version). A new ClickHouse release
   changes nothing in CI, so a pull request never fails because of a release

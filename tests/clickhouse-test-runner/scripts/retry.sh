@@ -14,9 +14,56 @@
 # attempt has a result line, and the runner exited with 0 (all passed) or
 # 1 (tests failed). Otherwise (the runner was killed, or it stopped early)
 # the tests without a result never ran, so the run fails at once.
+#
+# Before each retry, the databases that the failed tests left on the server
+# are dropped. tests/clickhouse-test drops only the main database of a failed
+# test (test_<random>), not the databases that the test creates itself
+# (test_<random>_1, test_<random>_2), and a retry uses new names. A leftover
+# table can fail a test that reads the tables of all databases, for example
+# 02024_merge_regexp_assert.
+
+# drop_command <database>... is called before each retry with the main
+# databases of the tests that failed in the attempt. retry_test.go replaces
+# it with a fake.
+drop_command=(drop_leftover_databases)
+
+# drop_leftover_databases <database>... drops each database and each database
+# whose name starts with <database>_, over the HTTP interface of the server
+# (server_url, from run-upstream-tests.sh). It never drops another database:
+# a server can be shared. It returns 1 when a request fails.
+drop_leftover_databases() {
+  local db name names dropped=() status=0
+  for db in "$@"; do
+    if ! names="$(curl -fsS --max-time 60 --data-binary \
+      "SELECT name FROM system.databases WHERE name = '${db}' OR startsWith(name, '${db}_') ORDER BY name" \
+      "${server_url}")"; then
+      status=1
+      continue
+    fi
+    while IFS= read -r name; do
+      [[ -z "${name}" ]] && continue
+      if ! [[ "${name}" =~ ^[A-Za-z0-9_]+$ ]]; then
+        echo "Warning: not dropping the database '${name}': its name has other characters than letters, digits and _." >&2
+        status=1
+        continue
+      fi
+      if curl -fsS --max-time 60 --data-binary "DROP DATABASE IF EXISTS \`${name}\` SYNC" "${server_url}" > /dev/null; then
+        dropped+=("${name}")
+      else
+        status=1
+      fi
+    done <<< "${names}"
+  done
+  if [[ ${#dropped[@]} -gt 0 ]]; then
+    echo "Dropped the databases that the failed tests left: ${dropped[*]}" >&2
+  fi
+  return "${status}"
+}
 
 # run_attempt <log> <runner arguments>... runs the runner on the current
-# selectors and sets attempt_status, attempt_failed, attempt_passed and
+# selectors and sets attempt_status, attempt_failed, attempt_passed,
+# attempt_databases (the main database of each failed test, from the
+# `Database: <name>` line that the runner prints after a failure) and
 # attempt_missing (the expected tests without a result line).
 run_attempt() {
   local log="$1" t
@@ -30,6 +77,12 @@ run_attempt() {
     attempt_failed+=("${t}")
   done < <(sed -nE 's/^\[[ 0-9]+\/[ 0-9]+\] ([^ :]+): +\[ FAIL \].*/\1/p' "${log}" | sort -u)
   attempt_passed="$(sed -nE 's/^\[[ 0-9]+\/[ 0-9]+\] ([^ :]+): +\[ OK \].*/\1/p' "${log}" | sort -u | tr '\n' ' ')"
+  # Only the names that tests/clickhouse-test makes (test_<random>): never
+  # default, system or a database that the user chose with --database.
+  attempt_databases=()
+  while IFS= read -r t; do
+    attempt_databases+=("${t}")
+  done < <(sed -nE 's/^Database: (test_[a-z0-9]+)$/\1/p' "${log}" | sort -u)
   local seen
   seen="$(sed -nE 's/^\[[ 0-9]+\/[ 0-9]+\] ([^ :]+): +\[ [A-Z ]+ \].*/\1/p' "${log}" | sort -u)"
   attempt_missing=()
@@ -76,6 +129,11 @@ run_with_retries() {
     fi
     attempt=$(( attempt + 1 ))
     echo "Retry ${attempt}/${retries}: ${#attempt_failed[@]} failed test(s): ${attempt_failed[*]}" >&2
+    # The output of the failed attempt is printed already. A failed drop is
+    # a warning only: the retry then runs on the same server as before.
+    if [[ ${#attempt_databases[@]} -gt 0 ]] && ! "${drop_command[@]}" "${attempt_databases[@]}"; then
+      echo "Warning: could not drop all the databases of the failed tests. The retry runs anyway." >&2
+    fi
     attempt_tests=("${attempt_failed[@]}")
     build_selectors "${attempt_tests[@]}"
     run_attempt "${log}" "$@"
