@@ -299,9 +299,9 @@ func TestRetryFailedDropStillRetries(t *testing.T) {
 	assert.Contains(t, r.out, "could not drop")
 }
 
-// TestRetryFailedDropIsTriedAgain: the databases of a failed drop go into
-// the next drop, with the databases of the attempt before it. Then the drop
-// that worked is not repeated.
+// TestRetryFailedDropIsTriedAgain: the first drop fails, so the second drop
+// has its databases and the databases of the second attempt. The run still
+// goes on after the failed drop.
 func TestRetryFailedDropIsTriedAgain(t *testing.T) {
 	r := runRetriesWith(t, map[int]string{
 		1: "ok a; fail b; db test_b1; ok c; exit 1",
