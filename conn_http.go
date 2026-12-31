@@ -560,7 +560,7 @@ func (h *httpConnect) writeData(block *proto.Block) error {
 	return nil
 }
 
-func (h *httpConnect) readData(reader *chproto.Reader, timezone *time.Location, captureBuffer *bytes.Buffer) (*proto.Block, error) {
+func (h *httpConnect) readData(reader *chproto.Reader, timezone *time.Location, captureBuffer *bytes.Buffer, exceptionTag string) (*proto.Block, error) {
 	location := h.handshake.Timezone
 	if timezone != nil {
 		location = timezone
@@ -618,9 +618,11 @@ func (h *httpConnect) readData(reader *chproto.Reader, timezone *time.Location, 
 		// merely contains the bare "__exception__" bytes from being misread as
 		// an exception when the decode failed for an unrelated reason, e.g. a
 		// truncated stream.
-		if captureBuffer != nil && isFramedException(captureBuffer.Bytes()) {
-			// This is an exception block, parse it
-			return nil, parseExceptionFromBytes(captureBuffer.Bytes())
+		if captureBuffer != nil {
+			if exBlock, ok := framedExceptionBlock(captureBuffer.Bytes(), exceptionTag); ok {
+				// This is an exception block, parse it
+				return nil, parseExceptionFromBytes(exBlock)
+			}
 		}
 
 		// Not an exception, return the original decode error

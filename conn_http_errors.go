@@ -76,6 +76,23 @@ func isFramedException(buf []byte) bool {
 	return bytes.Contains(buf, []byte(exceptionMarker+"\r\n"))
 }
 
+// framedExceptionBlock returns the part of buf that starts at the mid-stream
+// exception block. When the server announced a tag (exceptionTagHeader), only
+// a marker followed by that tag starts the block: result data cannot know the
+// random tag, so a "__exception__\r\n" sequence in a String value is neither
+// mistaken for the exception nor picked instead of it. Without a tag (older
+// servers) it falls back to isFramedException.
+func framedExceptionBlock(buf []byte, tag string) ([]byte, bool) {
+	if tag == "" {
+		return buf, isFramedException(buf)
+	}
+	i := bytes.Index(buf, []byte(exceptionMarker+"\r\n"+tag+"\r\n"))
+	if i < 0 {
+		return nil, false
+	}
+	return buf[i:], true
+}
+
 // exceptionTextStartRe locates the start of exception text inside an
 // "__exception__" block; same prefix as httpExceptionCodeRe but unanchored.
 var exceptionTextStartRe = regexp.MustCompile(`Code:\s*(\d+)\.`)

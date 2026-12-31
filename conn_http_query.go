@@ -85,11 +85,15 @@ func (h *httpConnect) query(ctx context.Context, release nativeTransportRelease,
 		return nil, err
 	}
 
+	// Servers with tagged exception framing announce the tag in a header; only
+	// a marker followed by this tag starts a genuine exception block.
+	exceptionTag := res.Header.Get(exceptionTagHeader)
+
 	// Wrap reader with capturing reader to detect exceptions
 	capturingRdr := &capturingReader{reader: reader}
 	bufferedReader := bufio.NewReader(capturingRdr)
 	chReader := chproto.NewReader(bufferedReader)
-	block, err := h.readData(chReader, options.userLocation, &capturingRdr.buffer)
+	block, err := h.readData(chReader, options.userLocation, &capturingRdr.buffer, exceptionTag)
 	if err != nil && !errors.Is(err, io.EOF) {
 		err = fmt.Errorf("readData: %w", err)
 		discardAndClose(res.Body)
@@ -109,7 +113,7 @@ func (h *httpConnect) query(ctx context.Context, release nativeTransportRelease,
 	)
 	go func() {
 		for {
-			block, err := h.readData(chReader, options.userLocation, &capturingRdr.buffer)
+			block, err := h.readData(chReader, options.userLocation, &capturingRdr.buffer, exceptionTag)
 			if err != nil {
 				// ch-go wraps EOF errors
 				if !errors.Is(err, io.EOF) {
