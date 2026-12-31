@@ -700,7 +700,7 @@ func (col *Float64) AppendRow(v any) error {
 			col.col.Append(0)
 		}
 	case *sql.NullFloat64:
-		switch v.Valid {
+		switch v != nil && v.Valid {
 		case true:
 			col.col.Append(v.Float64)
 		default:
@@ -1050,7 +1050,7 @@ func (col *Int16) AppendRow(v any) error {
 			col.col.Append(0)
 		}
 	case *sql.NullInt16:
-		switch v.Valid {
+		switch v != nil && v.Valid {
 		case true:
 			col.col.Append(v.Int16)
 		default:
@@ -1220,7 +1220,7 @@ func (col *Int32) AppendRow(v any) error {
 			col.col.Append(0)
 		}
 	case *sql.NullInt32:
-		switch v.Valid {
+		switch v != nil && v.Valid {
 		case true:
 			col.col.Append(v.Int32)
 		default:
@@ -1392,7 +1392,7 @@ func (col *Int64) AppendRow(v any) error {
 			col.col.Append(0)
 		}
 	case *sql.NullInt64:
-		switch v.Valid {
+		switch v != nil && v.Valid {
 		case true:
 			col.col.Append(v.Int64)
 		default:
@@ -1401,7 +1401,11 @@ func (col *Int64) AppendRow(v any) error {
 	case time.Duration:
 		col.col.Append(int64(v))
 	case *time.Duration:
-		col.col.Append(int64(*v))
+		if v != nil {
+			col.col.Append(int64(*v))
+		} else {
+			col.col.Append(0)
+		}
 	default:
 
 		if valuer, ok := v.(driver.Valuer); ok {

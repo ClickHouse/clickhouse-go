@@ -165,7 +165,7 @@ func (col *Date32) AppendRow(v any) error {
 			col.col.Append(time.Time{})
 		}
 	case *sql.NullTime:
-		switch v.Valid {
+		switch v != nil && v.Valid {
 		case true:
 			col.col.Append(v.Time)
 		default:
