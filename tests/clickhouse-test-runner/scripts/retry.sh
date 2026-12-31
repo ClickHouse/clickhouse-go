@@ -28,11 +28,14 @@ drop_command=(drop_leftover_databases)
 # whose name starts with <database>_, over the HTTP interface of the server
 # (server_url, from run-upstream-tests.sh). It never drops another database:
 # a server can be shared. It returns 1 when a request fails.
+#
+# The server lists the names URL-encoded, and each drop passes a name as the
+# parameter of {n:Identifier}, so a name with any character is safe.
 drop_leftover_databases() {
   local db name names dropped=() status=0
   for db in "$@"; do
     if ! names="$(curl -fsS --max-time 60 --data-binary \
-      "SELECT name FROM system.databases WHERE name = '${db}' OR startsWith(name, '${db}_') ORDER BY name" \
+      "SELECT encodeURLComponent(name) FROM system.databases WHERE name = '${db}' OR startsWith(name, '${db}_') ORDER BY name FORMAT TSVRaw" \
       "${server_url}")"; then
       echo "Warning: could not list the databases of '${db}'." >&2
       status=1
@@ -40,12 +43,7 @@ drop_leftover_databases() {
     fi
     while IFS= read -r name; do
       [[ -z "${name}" ]] && continue
-      if ! [[ "${name}" =~ ^[A-Za-z0-9_]+$ ]]; then
-        echo "Warning: not dropping the database '${name}': its name has other characters than letters, digits and _." >&2
-        status=1
-        continue
-      fi
-      if curl -fsS --max-time 60 --data-binary "DROP DATABASE IF EXISTS \`${name}\` SYNC" "${server_url}" > /dev/null; then
+      if curl -fsS --max-time 60 --data-binary 'DROP DATABASE IF EXISTS {n:Identifier} SYNC' "${server_url}?param_n=${name}" > /dev/null; then
         dropped+=("${name}")
       else
         echo "Warning: could not drop the database '${name}'." >&2
@@ -123,7 +121,7 @@ attempt_complete() {
 }
 
 run_with_retries() {
-  local retries="$1" log attempt=0 passed_on_retry="" status
+  local retries="$1" log attempt=0 passed_on_retry="" status to_drop=()
   shift
   log="$(mktemp)"
   attempt_tests=("${tests[@]}")
@@ -146,9 +144,17 @@ run_with_retries() {
     attempt=$(( attempt + 1 ))
     echo "Retry ${attempt}/${retries}: ${#attempt_failed[@]} failed test(s): ${attempt_failed[*]}" >&2
     # The output of the failed attempt is printed already. A failed drop is
-    # a warning only: the retry then runs on the same server as before.
-    if [[ ${#attempt_databases[@]} -gt 0 ]] && drop_allowed "$@" && ! "${drop_command[@]}" "${attempt_databases[@]}"; then
-      echo "Warning: could not drop all the databases of the failed tests. The retry runs anyway." >&2
+    # a warning only: the retry runs, and the next drop tries these
+    # databases again.
+    if [[ ${#attempt_databases[@]} -gt 0 ]]; then
+      to_drop+=("${attempt_databases[@]}")
+    fi
+    if [[ ${#to_drop[@]} -gt 0 ]] && drop_allowed "$@"; then
+      if "${drop_command[@]}" "${to_drop[@]}"; then
+        to_drop=()
+      else
+        echo "Warning: could not drop all the databases of the failed tests. The retry runs anyway." >&2
+      fi
     fi
     attempt_tests=("${attempt_failed[@]}")
     build_selectors "${attempt_tests[@]}"
