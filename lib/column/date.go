@@ -220,21 +220,16 @@ func (col *Date) AppendRow(v any) error {
 	return nil
 }
 
-func parseDate(value string, minDate time.Time, maxDate time.Time, location *time.Location) (tv time.Time, err error) {
-	if location == nil {
-		location = time.Local
-	}
+func parseDate(value string, minDate time.Time, maxDate time.Time) (tv time.Time, err error) {
 	if tv, err = time.Parse(defaultDateFormatWithZone, value); err == nil {
 		return tv, nil
 	}
-	if tv, err = time.Parse(defaultDateFormatNoZone, value); err == nil {
-		return getDateInLocation(tv, location), nil
-	}
-	return time.Time{}, err
+	// a date with no zone is stored as written, whatever the location of the column
+	return time.Parse(defaultDateFormatNoZone, value)
 }
 
 func (col *Date) parseDate(value string) (tv time.Time, err error) {
-	return parseDate(value, minDate, maxDate, col.location)
+	return parseDate(value, minDate, maxDate)
 }
 
 func (col *Date) Decode(reader *proto.Reader, rows int) error {
