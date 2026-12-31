@@ -1,11 +1,19 @@
 package clickhouse
 
 import (
+	"bytes"
+	"compress/gzip"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestParseHTTPException(t *testing.T) {
@@ -335,5 +343,210 @@ func TestMidStreamException(t *testing.T) {
 		if !strings.Contains(err.Error(), "ClickHouse exception: something unstructured") {
 			t.Errorf("expected legacy fallback message, got %q", err.Error())
 		}
+	})
+}
+
+func TestHTTPExceptionHeaderOn200(t *testing.T) {
+	const errBody = "Code: 395. DB::Exception: Value passed to 'throwIf' function is non-zero. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.11.7.10 (official build))\n"
+
+	progressErrorHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("X-ClickHouse-Progress", `{"read_rows":"278315295","read_bytes":"2226522360"}`)
+		w.Header().Set(exceptionCodeHeader, "395")
+		w.Header().Set(exceptionTagHeader, "uzjyjshsrtwhukgz")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(errBody))
+	})
+
+	assertServerException := func(t *testing.T, err error) {
+		t.Helper()
+		require.Error(t, err)
+		var ex *Exception
+		require.ErrorAs(t, err, &ex)
+		assert.Equal(t, int32(395), ex.Code)
+		assert.Equal(t, "DB::Exception", ex.Name)
+		assert.Equal(t, "FUNCTION_THROW_IF_VALUE_IS_NON_ZERO", ex.CodeName)
+		assert.Equal(t, "Value passed to 'throwIf' function is non-zero. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO) (version 26.11.7.10 (official build))", ex.Message)
+		var httpErr *HTTPError
+		assert.False(t, errors.As(err, &httpErr), "200 response exception must not be wrapped in *HTTPError")
+	}
+
+	t.Run("QueryFormat without wait_end_of_query", func(t *testing.T) {
+		srv := httptest.NewServer(progressErrorHandler)
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		var relErr error
+		rc, err := h.queryFormat(context.Background(),
+			func(_ nativeTransport, e error) { relErr = e },
+			"CSV", "SELECT count() FROM numbers(500000000) WHERE throwIf(number = 300000000) = 0")
+		assert.Nil(t, rc)
+		assertServerException(t, err)
+		require.Error(t, relErr, "connection must be released with the error")
+	})
+
+	t.Run("QueryFormat with wait_end_of_query", func(t *testing.T) {
+		srv := httptest.NewServer(progressErrorHandler)
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		h.waitEndOfQuery = true
+		var relErr error
+		rc, err := h.queryFormat(context.Background(),
+			func(_ nativeTransport, e error) { relErr = e },
+			"CSV", "SELECT count() FROM numbers(500000000) WHERE throwIf(number = 300000000) = 0")
+		assert.Nil(t, rc)
+		assertServerException(t, err)
+		require.Error(t, relErr, "connection must be released with the error")
+	})
+
+	t.Run("QueryFormat with GZIP buffered rows before exception", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("X-ClickHouse-Progress", `{"read_rows":"100"}`)
+			w.Header().Set(exceptionCodeHeader, "395")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusOK)
+
+			var buf bytes.Buffer
+			gz := gzip.NewWriter(&buf)
+			_, _ = gz.Write([]byte("\x00\x01\x02")) // buffered RowBinary rows before failure
+			_, _ = gz.Write([]byte(errBody))
+			_ = gz.Close()
+			_, _ = w.Write(buf.Bytes())
+		}))
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		pool, err := createCompressionPool(&Compression{Method: CompressionGZIP})
+		require.NoError(t, err)
+		h.compression = CompressionGZIP
+		h.compressionPool = pool
+
+		var relErr error
+		rc, err := h.queryFormat(context.Background(),
+			func(_ nativeTransport, e error) { relErr = e },
+			"RowBinary", "SELECT toUInt8(number) FROM numbers(10) WHERE throwIf(number = 3) = 0")
+		assert.Nil(t, rc)
+		assertServerException(t, err)
+		require.Error(t, relErr)
+	})
+
+	t.Run("Query", func(t *testing.T) {
+		srv := httptest.NewServer(progressErrorHandler)
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		var relErr error
+		rows, err := h.query(context.Background(),
+			func(_ nativeTransport, e error) { relErr = e },
+			"SELECT count() FROM numbers(500000000) WHERE throwIf(number = 300000000) = 0")
+		assert.Nil(t, rows)
+		assertServerException(t, err)
+		require.Error(t, relErr, "connection must be released with the error")
+	})
+
+	t.Run("QueryRow", func(t *testing.T) {
+		srv := httptest.NewServer(progressErrorHandler)
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		var n uint64
+		err := h.queryRow(context.Background(), func(nativeTransport, error) {},
+			"SELECT count() FROM numbers(500000000) WHERE throwIf(number = 300000000) = 0").Scan(&n)
+		assertServerException(t, err)
+	})
+
+	t.Run("Exec", func(t *testing.T) {
+		srv := httptest.NewServer(progressErrorHandler)
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		err := h.exec(context.Background(), "SELECT throwIf(1)")
+		assertServerException(t, err)
+	})
+
+	t.Run("unreadable compressed body still yields typed exception", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set(exceptionCodeHeader, "395")
+			w.Header().Set("Content-Encoding", "gzip")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("not valid gzip"))
+		}))
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		pool, err := createCompressionPool(&Compression{Method: CompressionGZIP})
+		require.NoError(t, err)
+		h.compression = CompressionGZIP
+		h.compressionPool = pool
+
+		rc, err := h.queryFormat(context.Background(), func(nativeTransport, error) {}, "CSV", "SELECT 1")
+		assert.Nil(t, rc)
+		require.Error(t, err)
+		var ex *Exception
+		require.ErrorAs(t, err, &ex)
+		assert.Equal(t, int32(395), ex.Code)
+		assert.Contains(t, ex.Message, "failed to read response body")
+		var httpErr *HTTPError
+		assert.False(t, errors.As(err, &httpErr))
+	})
+
+	t.Run("normal 200 with progress header succeeds", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set("X-ClickHouse-Progress", `{"read_rows":"1"}`)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("42\n"))
+		}))
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		rc, err := h.queryFormat(context.Background(), func(nativeTransport, error) {}, "CSV", "SELECT 42")
+		require.NoError(t, err)
+		data, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		assert.Equal(t, "42\n", string(data))
+	})
+
+	t.Run("zero exception code header on 200 succeeds", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set(exceptionCodeHeader, "0")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("42\n"))
+		}))
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		rc, err := h.queryFormat(context.Background(), func(nativeTransport, error) {}, "CSV", "SELECT 42")
+		require.NoError(t, err)
+		data, err := io.ReadAll(rc)
+		require.NoError(t, err)
+		require.NoError(t, rc.Close())
+		assert.Equal(t, "42\n", string(data))
+	})
+
+	t.Run("invalid exception code header with non-exception body returns fallback error", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.Header().Set(exceptionCodeHeader, "abc")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("unexpected proxy error"))
+		}))
+		defer srv.Close()
+
+		h := newTestHTTPConnect(t, srv.URL)
+		rc, err := h.queryFormat(context.Background(), func(nativeTransport, error) {}, "CSV", "SELECT 1")
+		assert.Nil(t, rc)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exception code abc")
+		assert.Contains(t, err.Error(), "unexpected proxy error")
+		var ex *Exception
+		assert.False(t, errors.As(err, &ex))
+		var httpErr *HTTPError
+		assert.False(t, errors.As(err, &httpErr))
 	})
 }
